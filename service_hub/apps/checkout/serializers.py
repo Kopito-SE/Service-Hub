@@ -19,7 +19,7 @@ class GuestCheckoutSerializer(serializers.Serializer):
         required=False,
         allow_null=True
     )
-    staff_time = serializers.DateTimeField()
+    start_time = serializers.DateTimeField()
     notes = serializers.CharField(
         required=False,
         allow_blank=True,
