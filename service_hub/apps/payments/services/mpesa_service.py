@@ -18,6 +18,9 @@ from ..providers.mpesa import MpesaClient, MpesaError
 from .balances import get_outstanding_amount
 from .payment_service import PaymentService
 
+from apps.payments.providers.base import PaymentInitiationRequest
+from apps.payments.providers.registry import payment_provider_registry
+
 logger = logging.getLogger(__name__)
 
 
@@ -36,13 +39,19 @@ class MpesaPaymentService:
         payment.phone_number = phone_number
         payment.save(update_fields=["phone_number", "updated_at"])
 
+        provider = payment_provider_registry.get_provider("daraja")
+
+        request = PaymentInitiationRequest(
+            payment_id=payment.pk,
+            amount=payment.amount,
+            currency=payment.currency,
+            method=payment.method,
+            phone_number=payment.phone_number
+        )
+
         try:
-            result = MpesaClient.initiate_stk_push(
-                phone_number=phone_number,
-                amount=payment.amount,
-                account_reference=f"SH{payment.pk}",
-                transaction_desc="Service Hub booking",
-            )
+            result = provider.initiate(request)
+
         except MpesaError as exc:
             payment.provider_result_description = str(exc)[:255]
             payment.save(update_fields=[
@@ -51,12 +60,11 @@ class MpesaPaymentService:
             ])
             raise
 
-        payment.checkout_request_id = result["CheckoutRequestID"]
-        payment.merchant_request_id = result.get("MerchantRequestID", "")
-        payment.provider_result_code = result.get("ResponseCode", "")
-        payment.provider_result_description = result.get(
-            "ResponseDescription", ""
-        )[:255]
+        payment.checkout_request_id = result.provider_reference
+        payment.merchant_request_id = result.merchant_reference
+        payment.provider_result_code = result.result_code
+        payment.provider_result_description = result.description
+
         payment.save(update_fields=[
             "checkout_request_id",
             "merchant_request_id",
