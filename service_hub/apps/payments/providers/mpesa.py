@@ -7,7 +7,13 @@ import requests
 from django.conf import settings
 
 class MpesaError(Exception):
-    """Raised when a Daraja request fails or returns an invalid response"""
+    """Base exception for Daraja integration errors."""
+
+class MpesaRejectedError(MpesaError):
+    """Daraja definitively rejected an STK Push request."""
+
+class MpesaOutcomeUnknownError(MpesaError):
+    """The STK Push may have reached Daraja, but its outcome is unknown."""
 
 class MpesaClient:
     TOKEN_PATH = "/oauth/v1/generate"
@@ -167,15 +173,15 @@ class MpesaClient:
             response.raise_for_status()
             result = response.json()
 
-        except (requests.RequestException, ValueError) as exc:
+        except requests.RequestException as exc:
+            raise MpesaOutcomeUnknownError(
+                "The STK Push outcome is unknown. Check its status before trying"
+            ) from exc
 
-            # The request may have reached Safaricom even if our client
-            # timed out. The caller must not blindly retry and create
-            # another STK prompt.
-
-            raise MpesaError(
-                "The stk outcome is unknown Check its status "
-                "before retrying"
+        except ValueError as exc:
+            raise MpesaOutcomeUnknownError(
+                "Daraja returned an unreadable STK Push Response."
+                "The Outcome may be Unknown."
             ) from exc
 
         if not result.get("CheckoutRequestID"):
