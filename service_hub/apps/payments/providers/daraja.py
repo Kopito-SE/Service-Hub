@@ -2,21 +2,26 @@ from apps.payments.models import Payment
 
 from .base import (
     PaymentInitiationRequest,
-    ProviderInitiationResult
+    ProviderInitiationResult,
 )
-from .mpesa import MpesaClient, MpesaError
-
+from .mpesa import (
+    MpesaClient,
+    MpesaError,
+    MpesaRejectedError,
+    MpesaOutcomeUnknownError,
+)
 from apps.payments.utils.phone import normalize_phone_number
+
+
 class DarajaAdapter:
     """
-    Adapts Service Hub payment request to Safaricom Daraja.
-    Currently supports M-Pesa STK Push
+    Adapts Service Hub payment requests to Safaricom Daraja.
+    Currently supports M-Pesa STK Push.
     """
-    provider_code = "daraja"
 
-    supported_methods = (
-        Payment.Method.MPESA
-    )
+    provider_code = "daraja"
+    supported_methods = (Payment.Method.MPESA,)
+
     @staticmethod
     def initiate(request: PaymentInitiationRequest) -> ProviderInitiationResult:
         if request.method not in DarajaAdapter.supported_methods:
@@ -31,43 +36,45 @@ class DarajaAdapter:
 
         if not request.phone_number:
             raise MpesaError(
-                "A Phone number is required for M-Pesa STK Push"
+                "A phone number is required for M-Pesa STK Push."
             )
+
+        try:
+            normalized_phone = normalize_phone_number(request.phone_number)
+        except ValueError as exc:
+            raise MpesaError(str(exc)) from exc
 
         result = MpesaClient.initiate_stk_push(
-            phone_number=normalize_phone_number(request.phone_number),
+            phone_number=normalized_phone,
             amount=request.amount,
             account_reference=f"SH{request.payment_id}",
-            transaction_desc="Service Hub booking"
+            transaction_desc="Service Hub booking",
         )
 
-        checkout_request_id = result.get("CheckoutRequestID")
-
-        if not checkout_request_id:
-            raise MpesaError(
-                "Daraja did not return a checkout request identifier."
-            )
-
         response_code = str(result.get("ResponseCode", ""))
-
-        if response_code != "0":
-            raise MpesaError(
-                result.get(
-                    "ResponseDescription",
-                    "Daraja rejected the STK Push request."
-                )
+        if response_code and response_code != "0":
+            raise MpesaRejectedError(
+                str(
+                    result.get(
+                        "ResponseDescription",
+                        "Daraja rejected the STK Push request.",
+                    )
+                )[:255]
             )
+
+        checkout_request_id = result.get("CheckoutRequestID")
+        if not checkout_request_id:
+            raise MpesaOutcomeUnknownError(
+                "Daraja accepted the STK request but did not return a checkout request identifier."
+            )
+
         return ProviderInitiationResult(
             provider_code=DarajaAdapter.provider_code,
             provider_reference=checkout_request_id,
-            merchant_reference=result.get(
-                "MerchantRequestID",
-                ""
-            ),
-            result_code=response_code,
+            merchant_reference=result.get("MerchantRequestID", ""),
+            result_code=response_code or "0",
             description=result.get(
                 "ResponseDescription",
-                "STK Push request accepted"
+                "STK Push request accepted",
             )[:255],
         )
-

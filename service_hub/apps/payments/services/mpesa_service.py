@@ -15,9 +15,10 @@ from apps.events.interfaces import(
 )
 from ..models import Payment
 from apps.payments.providers.mpesa import (
+    MpesaClient,
     MpesaError,
     MpesaRejectedError,
-    MpesaOutcomeUnknownError
+    MpesaOutcomeUnknownError,
 )
 from .balances import get_outstanding_amount
 from .payment_service import PaymentService
@@ -33,48 +34,188 @@ logger = logging.getLogger(__name__)
 class MpesaPaymentService:
 
     @staticmethod
+    def _normalize_phone(phone_number):
+        try:
+            return normalize_phone_number(phone_number)
+        except ValueError as exc:
+            raise MpesaError(str(exc)) from exc
+
+    @staticmethod
+    def _get_or_create_pending_payment(
+        *, booking_id, amount, phone_number, recorded_by
+    ):
+        """
+        Atomically prevent two active M-Pesa attempts for the same booking.
+
+        The booking row is locked only while checking/creating the local payment
+        record. The network call to Daraja happens after this transaction commits,
+        so a slow Safaricom response never holds the booking lock.
+        """
+        normalized_phone = MpesaPaymentService._normalize_phone(phone_number)
+
+        with transaction.atomic():
+            booking = PaymentService._get_locked_booking(booking_id)
+
+            # Reuse one active STK attempt for a booking regardless of which
+            # authorized actor initiated it. This prevents two concurrent users
+            # from creating two charges against the same outstanding balance.
+            existing = (
+                Payment.objects.select_for_update()
+                .filter(
+                    booking_id=booking.id,
+                    method=Payment.Method.MPESA,
+                    status=Payment.Status.PENDING,
+                )
+                .order_by("-created_at")
+                .first()
+            )
+            if existing is not None:
+                return existing, False
+
+            # Keep the existing PaymentService validation and authorization logic.
+            payment = PaymentService.create_payment(
+                booking_id=booking.id,
+                amount=amount,
+                method=Payment.Method.MPESA,
+                recorded_by=recorded_by,
+                allow_customer=True,
+            )
+
+            payment.phone_number = normalized_phone
+            payment.save(update_fields=["phone_number", "updated_at"])
+            return payment, True
+
+    @staticmethod
+    def reconcile_pending_payment(payment):
+        """
+        Reconcile an existing pending STK attempt with Daraja.
+
+        Returns one of:
+          - "failed": Daraja has returned a terminal non-zero ResultCode and
+            the local payment was marked failed.
+          - "pending": the request is still active/unknown, or a success query
+            has no callback metadata yet. No new STK is created.
+        """
+        if payment.status != Payment.Status.PENDING:
+            return "pending"
+
+        if not payment.checkout_request_id:
+            payment.provider_result_description = (
+                "The STK Push outcome is unknown because Daraja did not return "
+                "a CheckoutRequestID. Manual reconciliation is required before retrying."
+            )
+            payment.save(update_fields=["provider_result_description", "updated_at"])
+            return "pending"
+
+        try:
+            # The registry adapter intentionally remains focused on initiation;
+            # reconcile through the concrete Daraja client for the query endpoint.
+            query_result = MpesaClient.query_stk_push(
+                checkout_request_id=payment.checkout_request_id
+            )
+        except MpesaOutcomeUnknownError as exc:
+            payment.provider_result_description = str(exc)[:255]
+            payment.save(update_fields=["provider_result_description", "updated_at"])
+            return "pending"
+        except MpesaRejectedError as exc:
+            # A definitive failure to query the request (after token refresh) is
+            # safer to surface than silently creating another charge.
+            payment.provider_result_description = str(exc)[:255]
+            payment.save(update_fields=["provider_result_description", "updated_at"])
+            return "pending"
+        except MpesaError as exc:
+            payment.provider_result_description = str(exc)[:255]
+            payment.save(update_fields=["provider_result_description", "updated_at"])
+            return "pending"
+
+        result_code = query_result.get("ResultCode")
+        result_description = str(
+            query_result.get("ResultDesc")
+            or query_result.get("ResponseDescription")
+            or "STK Query returned no final transaction result."
+        )[:255]
+
+        payment.provider_result_code = str(result_code)[:20] if result_code is not None else ""
+        payment.provider_result_description = result_description
+        payment.merchant_request_id = str(
+            query_result.get("MerchantRequestID") or payment.merchant_request_id or ""
+        )[:100]
+        payment.save(update_fields=[
+            "provider_result_code",
+            "provider_result_description",
+            "merchant_request_id",
+            "updated_at",
+        ])
+
+        # A query ResultCode of 0 confirms the request was processed by M-Pesa,
+        # but the callback is still the source of receipt/amount/phone metadata.
+        # Do not mark the payment successful without that verified callback.
+        if str(result_code) == "0":
+            return "pending"
+
+        if result_code is not None:
+            PaymentService.mark_provider_payment_failed(
+                payment_id=payment.pk,
+                description=result_description,
+            )
+            return "failed"
+
+        return "pending"
+
+    @staticmethod
     def initiate_payment(*, booking_id, amount, phone_number, recorded_by):
-        payment = PaymentService.create_payment(
+        normalized_phone = MpesaPaymentService._normalize_phone(phone_number)
+        payment, created = MpesaPaymentService._get_or_create_pending_payment(
             booking_id=booking_id,
             amount=amount,
-            method=Payment.Method.MPESA,
+            phone_number=normalized_phone,
             recorded_by=recorded_by,
-            allow_customer=True,
         )
 
-        payment.phone_number = phone_number
-        payment.save(update_fields=["phone_number", "updated_at"])
+        if not created:
+            # Never send a second STK while one is active. First reconcile the
+            # existing checkout request; only a definitive provider failure frees
+            # the booking for a new attempt.
+            reconciliation = MpesaPaymentService.reconcile_pending_payment(payment)
+            if reconciliation != "failed":
+                return payment
+
+            payment, created = MpesaPaymentService._get_or_create_pending_payment(
+                booking_id=booking_id,
+                amount=amount,
+                phone_number=normalized_phone,
+                recorded_by=recorded_by,
+            )
 
         provider = payment_provider_registry.get_provider("daraja")
-
         request = PaymentInitiationRequest(
             payment_id=payment.pk,
             amount=payment.amount,
             currency=payment.currency,
             method=payment.method,
-            phone_number=payment.phone_number
+            phone_number=payment.phone_number,
         )
 
         try:
             result = provider.initiate(request)
-
         except MpesaRejectedError as exc:
             PaymentService.mark_provider_payment_failed(
                 payment_id=payment.pk,
-                description=str(exc)
+                description=str(exc),
             )
             raise
-        except MpesaRejectedError as exc:
+        except MpesaOutcomeUnknownError as exc:
+            # Keep PENDING. A later retry will reconcile the stored
+            # CheckoutRequestID instead of generating another STK Push.
             payment.provider_result_description = str(exc)[:255]
-            payment.save(
-                update_fields=["provider_result_description"]
-            )
+            payment.save(update_fields=["provider_result_description", "updated_at"])
             raise
-
         except MpesaError as exc:
-            payment.provider_result_description = str(exc)[:255]
-            payment.save(
-                update_fields=["provider_result_description"]
+            # Local validation/configuration/provider errors that are not marked
+            # as outcome-unknown cannot safely leave an active payment pending.
+            PaymentService.mark_provider_payment_failed(
+                payment_id=payment.pk,
+                description=str(exc),
             )
             raise
 
@@ -82,7 +223,6 @@ class MpesaPaymentService:
         payment.merchant_request_id = result.merchant_reference
         payment.provider_result_code = result.result_code
         payment.provider_result_description = result.description
-
         payment.save(update_fields=[
             "checkout_request_id",
             "merchant_request_id",
@@ -113,16 +253,12 @@ class MpesaPaymentService:
             .first()
         )
         if initial_payment is None:
-            logger.warning(
-                "M-Pesa callback has an unknown checkout request ID."
-            )
+            logger.warning("M-Pesa callback has an unknown checkout request ID.")
             return False
 
         with transaction.atomic():
             try:
-                booking = get_booking_for_update(
-                    booking_id=initial_payment.booking_id
-                )
+                booking = get_booking_for_update(booking_id=initial_payment.booking_id)
             except BookingInterfaceError:
                 logger.error(
                     "Booking %s not found during M-Pesa callback",
@@ -130,9 +266,7 @@ class MpesaPaymentService:
                 )
                 return False
 
-            payment = Payment.objects.select_for_update().get(
-                pk=initial_payment.pk
-            )
+            payment = Payment.objects.select_for_update().get(pk=initial_payment.pk)
 
             if payment.status != Payment.Status.PENDING:
                 return True
@@ -196,7 +330,16 @@ class MpesaPaymentService:
             try:
                 callback_amount = Decimal(str(amount))
                 expected_amount = Decimal(payment.amount)
-            except Exception:
+            except (ArithmeticError, ValueError, TypeError):
+                payment.provider_result_description = (
+                    "Callback amount could not be validated; manual reconciliation required."
+                )
+                payment.save(update_fields=[
+                    "callback_received_at",
+                    "provider_result_code",
+                    "provider_result_description",
+                    "updated_at",
+                ])
                 return False
 
             if callback_amount != expected_amount:
@@ -212,13 +355,16 @@ class MpesaPaymentService:
                 return False
 
             try:
-                normalized_phone = normalize_phone_number(
-                    str(callback_phone)
-                )
-                expected_phone = normalize_phone_number(
-                    str(payment.phone_number)
-                )
-            except MpesaError:
+                normalized_phone = MpesaPaymentService._normalize_phone(callback_phone)
+                expected_phone = MpesaPaymentService._normalize_phone(payment.phone_number)
+            except MpesaError as exc:
+                payment.provider_result_description = str(exc)[:255]
+                payment.save(update_fields=[
+                    "callback_received_at",
+                    "provider_result_code",
+                    "provider_result_description",
+                    "updated_at",
+                ])
                 return False
 
             if normalized_phone != expected_phone:
@@ -282,3 +428,4 @@ class MpesaPaymentService:
                 amount=payment.amount,
             ))
             return True
+

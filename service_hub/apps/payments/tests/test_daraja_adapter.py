@@ -6,7 +6,7 @@ from django.test import SimpleTestCase
 from apps.payments.models import Payment
 from apps.payments.providers.base import PaymentInitiationRequest
 from apps.payments.providers.daraja import DarajaAdapter
-from apps.payments.providers.mpesa import MpesaError
+from apps.payments.providers.mpesa import MpesaError, MpesaRejectedError
 
 
 class DarajaAdapterTests(SimpleTestCase):
@@ -102,4 +102,17 @@ class DarajaAdapterTests(SimpleTestCase):
         }
 
         with self.assertRaises(MpesaError):
+            DarajaAdapter.initiate(self.request)
+    @patch(
+        "apps.payments.providers.daraja.MpesaClient.initiate_stk_push"
+    )
+    def test_rejects_nonzero_daraja_response(self, initiate_stk):
+        initiate_stk.return_value = {
+            "CheckoutRequestID": "ws_CO_rejected",
+            "MerchantRequestID": "merchant_rejected",
+            "ResponseCode": "1",
+            "ResponseDescription": "Rejected by Daraja",
+        }
+
+        with self.assertRaises(MpesaRejectedError):
             DarajaAdapter.initiate(self.request)

@@ -1,32 +1,43 @@
 import base64
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
+from urllib.parse import urlparse
 import re
 from zoneinfo import ZoneInfo
+
 import requests
 from django.conf import settings
+from django.core.cache import cache
+
+
 
 class MpesaError(Exception):
     """Base exception for Daraja integration errors."""
 
+
 class MpesaRejectedError(MpesaError):
     """Daraja definitively rejected an STK Push request."""
+
 
 class MpesaOutcomeUnknownError(MpesaError):
     """The STK Push may have reached Daraja, but its outcome is unknown."""
 
+
 class MpesaClient:
     TOKEN_PATH = "/oauth/v1/generate"
     STK_PUSH_PATH = "/mpesa/stkpush/v1/processrequest"
+    STK_QUERY_PATH = "/mpesa/stkpushquery/v1/query"
+    TOKEN_CACHE_PREFIX = "payments:daraja:access_token"
+    CALLBACK_PATH_SUFFIX = "/payments/payment/callback"
 
-    @staticmethod
-    def _validate_configuration():
+    @classmethod
+    def _validate_configuration(cls):
         required = {
             "MPESA_CONSUMER_KEY": settings.MPESA_CONSUMER_KEY,
             "MPESA_CONSUMER_SECRET": settings.MPESA_CONSUMER_SECRET,
             "MPESA_SHORTCODE": settings.MPESA_SHORTCODE,
             "MPESA_PASSKEY": settings.MPESA_PASSKEY,
-            "MPESA_CALLBACK_URL": settings.MPESA_CALLBACK_URL
+            "MPESA_CALLBACK_URL": settings.MPESA_CALLBACK_URL,
         }
 
         missing = [name for name, value in required.items() if not value]
@@ -35,15 +46,24 @@ class MpesaClient:
                 "Missing Daraja Configuration: " + ", ".join(missing)
             )
 
-        if not settings.MPESA_CALLBACK_URL.startswith("https://"):
-            raise MpesaError("The Daraja callback must be HTTPS.")
+        callback_url = str(settings.MPESA_CALLBACK_URL).strip()
+        parsed_callback = urlparse(callback_url)
+        if parsed_callback.scheme != "https" or not parsed_callback.netloc:
+            raise MpesaError("The Daraja callback must be an absolute HTTPS URL.")
+
+        callback_path = parsed_callback.path.rstrip("/")
+        if not callback_path.endswith(cls.CALLBACK_PATH_SUFFIX):
+            raise MpesaError(
+                "MPESA_CALLBACK_URL must point to the payment callback route "
+                "ending in /payments/payment/callback/."
+            )
 
         if settings.MPESA_ENVIRONMENT not in {"sandbox", "production"}:
             raise MpesaError("Invalid Daraja Environment")
 
     @staticmethod
     def normalize_phone_number(phone_number):
-        digits = re.sub(r"[\s()+-]", "", str(phone_number))
+        digits = re.sub(r"\D", "", str(phone_number))
 
         if digits.startswith("0") and len(digits) == 10:
             digits = "254" + digits[1:]
@@ -57,13 +77,36 @@ class MpesaClient:
         if not re.fullmatch(r"254(?:7|1)\d{8}", digits):
             raise MpesaError(
                 "Enter a valid Kenyan M-Pesa Number, e.g 2547xxxxxxxx."
-
             )
         return digits
 
     @classmethod
-    def get_access_token(cls):
+    def _token_cache_key(cls):
+        environment = getattr(settings, "MPESA_ENVIRONMENT", "unknown")
+        consumer_key = getattr(settings, "MPESA_CONSUMER_KEY", "")
+        return f"{cls.TOKEN_CACHE_PREFIX}:{environment}:{consumer_key}"
+
+    @classmethod
+    def _invalidate_access_token(cls):
+        try:
+            cache.delete(cls._token_cache_key())
+        except Exception:
+            # Cache failures must never prevent a payment attempt.
+            pass
+
+    @classmethod
+    def get_access_token(cls, *, force_refresh=False):
         cls._validate_configuration()
+        cache_key = cls._token_cache_key()
+
+        if not force_refresh:
+            try:
+                cached_token = cache.get(cache_key)
+            except Exception:
+                cached_token = None
+
+            if cached_token:
+                return cached_token
 
         url = f"{settings.MPESA_BASE_URL}{cls.TOKEN_PATH}"
 
@@ -73,7 +116,7 @@ class MpesaClient:
                 params={"grant_type": "client_credentials"},
                 auth=(
                     settings.MPESA_CONSUMER_KEY,
-                    settings.MPESA_CONSUMER_SECRET
+                    settings.MPESA_CONSUMER_SECRET,
                 ),
                 timeout=(5, 20),
             )
@@ -87,24 +130,49 @@ class MpesaClient:
 
         token = payload.get("access_token")
         if not token:
-            raise MpesaError("Daraja did not return an access Token")
+            raise MpesaError("Daraja did not return an access token")
+
+        try:
+            expires_in = int(payload.get("expires_in", 3599))
+        except (TypeError, ValueError):
+            expires_in = 3599
+
+        cache_timeout = max(expires_in - 60, 60)
+        try:
+            cache.set(cache_key, token, timeout=cache_timeout)
+        except Exception:
+            pass
 
         return token
+
     @staticmethod
     def _timestamp():
-        # Daraja validates the STK Timestamp against East African
-        # Time (UTC+3), so never use the server's TIME_ZONE setting
-        # (e.g. UTC) or the generated password/timestamp is rejected.
+        # Daraja validates the STK Timestamp against East African Time (UTC+3).
         return datetime.now(ZoneInfo("Africa/Nairobi")).strftime("%Y%m%d%H%M%S")
 
     @classmethod
+    def _build_password(cls, timestamp):
+        shortcode = settings.MPESA_SHORTCODE
+        password_raw = f"{shortcode}{settings.MPESA_PASSKEY}{timestamp}"
+        return base64.b64encode(
+            password_raw.encode("utf-8")
+        ).decode("utf-8")
+
+    @staticmethod
+    def _json_payload(response):
+        try:
+            return response.json()
+        except ValueError:
+            return {}
+
+    @classmethod
     def initiate_stk_push(
-            cls,
-            *,
-            phone_number,
-            amount,
-            account_reference,
-            transaction_desc="Service Hub booking payment"
+        cls,
+        *,
+        phone_number,
+        amount,
+        account_reference,
+        transaction_desc="Service Hub booking payment",
     ):
         cls._validate_configuration()
 
@@ -116,30 +184,23 @@ class MpesaClient:
 
         rounded = amount_decimal.quantize(
             Decimal("1"),
-            rounding=ROUND_HALF_UP
+            rounding=ROUND_HALF_UP,
         )
-
-        #STK Push uses whole KES amounts. Don't silently round the
-        # amount and charge a different amount from the booking record
 
         if amount_decimal != rounded:
             raise MpesaError(
-                "M-Pesa STK requires a whole number KES Amount."
+                "M-Pesa STK requires a whole number KES amount."
             )
         amount_int = int(rounded)
         if amount_int < 1:
             raise MpesaError("The STK Push amount must be at least KES 1.")
 
+        # Obtain/refresh the token before generating the timestamp/password so the
+        # timestamp is as close as possible to the actual STK request.
+        token = cls.get_access_token()
         timestamp = cls._timestamp()
         shortcode = settings.MPESA_SHORTCODE
-        password_raw = (
-            f"{shortcode}{settings.MPESA_PASSKEY}{timestamp}"
-        )
-        password = base64.b64encode(
-            password_raw.encode("utf-8")
-        ).decode("utf-8")
-
-        token = cls.get_access_token()
+        password = cls._build_password(timestamp)
 
         payload = {
             "BusinessShortCode": shortcode,
@@ -152,40 +213,143 @@ class MpesaClient:
             "PhoneNumber": phone,
             "CallBackURL": settings.MPESA_CALLBACK_URL,
             "AccountReference": str(account_reference)[:12],
-            "TransactionDesc": str(transaction_desc)[:13]
+            "TransactionDesc": str(transaction_desc)[:13],
         }
 
-        url = (
-            f"{settings.MPESA_BASE_URL}"
-            f"{cls.STK_PUSH_PATH}"
-        )
+        url = f"{settings.MPESA_BASE_URL}{cls.STK_PUSH_PATH}"
+
+        # Use the already-fetched token for the first call; the helper will refresh
+        # it if Daraja rejects the cached token.
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        try:
+            response = requests.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=(5, 30),
+            )
+        except requests.RequestException as exc:
+            raise MpesaOutcomeUnknownError(
+                "The STK Push outcome is unknown. Check its status before trying again."
+            ) from exc
+
+        if response.status_code in {401, 403}:
+            cls._invalidate_access_token()
+            token = cls.get_access_token(force_refresh=True)
+            headers["Authorization"] = f"Bearer {token}"
+            try:
+                response = requests.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=(5, 30),
+                )
+            except requests.RequestException as exc:
+                raise MpesaOutcomeUnknownError(
+                    "The STK Push outcome is unknown. Check its status before trying again."
+                ) from exc
+
+        result = cls._json_payload(response)
+
+        if not response.ok:
+            if 400 <= response.status_code < 500:
+                description = (
+                    result.get("errorMessage")
+                    or result.get("ResponseDescription")
+                    or result.get("errorCode")
+                    or f"Daraja rejected the STK Push request (HTTP {response.status_code})."
+                )
+                raise MpesaRejectedError(str(description)[:255])
+
+            raise MpesaOutcomeUnknownError(
+                f"Daraja returned HTTP {response.status_code}; the STK Push outcome is unknown."
+            )
+
+        response_code = str(result.get("ResponseCode", ""))
+        if response_code and response_code != "0":
+            raise MpesaRejectedError(
+                str(
+                    result.get(
+                        "ResponseDescription",
+                        "Daraja rejected the STK Push request.",
+                    )
+                )[:255]
+            )
+
+        if not result.get("CheckoutRequestID"):
+            raise MpesaOutcomeUnknownError(
+                "Daraja accepted the request but did not return a checkout request identifier."
+            )
+
+        return result
+
+    @classmethod
+    def query_stk_push(cls, *, checkout_request_id):
+        cls._validate_configuration()
+
+        if not checkout_request_id:
+            raise MpesaError("A CheckoutRequestID is required for an STK Query.")
+
+        token = cls.get_access_token()
+        timestamp = cls._timestamp()
+        payload = {
+            "BusinessShortCode": settings.MPESA_SHORTCODE,
+            "Password": cls._build_password(timestamp),
+            "Timestamp": timestamp,
+            "CheckoutRequestID": str(checkout_request_id),
+        }
+
+        url = f"{settings.MPESA_BASE_URL}{cls.STK_QUERY_PATH}"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
 
         try:
             response = requests.post(
                 url,
                 json=payload,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json"
-                },
-                timeout=(5, 30),
+                headers=headers,
+                timeout=(5, 20),
             )
-            response.raise_for_status()
-            result = response.json()
-
         except requests.RequestException as exc:
             raise MpesaOutcomeUnknownError(
-                "The STK Push outcome is unknown. Check its status before trying"
+                "The STK Query outcome is unknown. Keep the payment pending and try again later."
             ) from exc
 
-        except ValueError as exc:
+        if response.status_code in {401, 403}:
+            cls._invalidate_access_token()
+            token = cls.get_access_token(force_refresh=True)
+            headers["Authorization"] = f"Bearer {token}"
+            try:
+                response = requests.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=(5, 20),
+                )
+            except requests.RequestException as exc:
+                raise MpesaOutcomeUnknownError(
+                    "The STK Query outcome is unknown. Keep the payment pending and try again later."
+                ) from exc
+
+        result = cls._json_payload(response)
+
+        if not response.ok:
+            if 400 <= response.status_code < 500:
+                description = (
+                    result.get("errorMessage")
+                    or result.get("ResponseDescription")
+                    or result.get("errorCode")
+                    or f"Daraja rejected the STK Query (HTTP {response.status_code})."
+                )
+                raise MpesaRejectedError(str(description)[:255])
+
             raise MpesaOutcomeUnknownError(
-                "Daraja returned an unreadable STK Push Response."
-                "The Outcome may be Unknown."
-            ) from exc
-
-        if not result.get("CheckoutRequestID"):
-            raise MpesaError(
-                "Daraja did not return a checkout request Identifier"
+                f"Daraja returned HTTP {response.status_code}; the STK Query outcome is unknown."
             )
+
         return result

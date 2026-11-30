@@ -240,3 +240,102 @@ class MpesaPaymentLifecycleTests(TestCase):
 
         # 6. No provider checkout ID was received.
         self.assertIn(payment.checkout_request_id, (None, ""))
+
+    @patch(
+        "apps.payments.providers.mpesa.MpesaClient.query_stk_push"
+    )
+    @patch(
+        "apps.payments.providers.registry.payment_provider_registry.get_provider"
+    )
+    def test_retry_reuses_existing_pending_attempt(
+        self, mock_get_provider, mock_query
+    ):
+        mock_provider = self.create_mock_provider(
+            checkout_id="checkout_pending_123",
+            merchant_id="merchant_pending_123",
+        )
+        mock_get_provider.return_value = mock_provider
+
+        payment = MpesaPaymentService.initiate_payment(
+            booking_id=self.booking.pk,
+            amount=Decimal("100.00"),
+            phone_number="254712345678",
+            recorded_by=self.owner,
+        )
+
+        mock_query.return_value = {
+            "ResponseCode": "0",
+            "ResultCode": None,
+            "ResultDesc": "Still processing",
+            "CheckoutRequestID": payment.checkout_request_id,
+        }
+
+        retry = MpesaPaymentService.initiate_payment(
+            booking_id=self.booking.pk,
+            amount=Decimal("100.00"),
+            phone_number="254712345678",
+            recorded_by=self.owner,
+        )
+
+        self.assertEqual(retry.pk, payment.pk)
+        self.assertEqual(
+            Payment.objects.filter(
+                booking=self.booking, method=Payment.Method.MPESA
+            ).count(),
+            1,
+        )
+        mock_provider.initiate.assert_called_once()
+        mock_query.assert_called_once_with(
+            checkout_request_id="checkout_pending_123"
+        )
+
+    @patch(
+        "apps.payments.providers.mpesa.MpesaClient.query_stk_push"
+    )
+    @patch(
+        "apps.payments.providers.registry.payment_provider_registry.get_provider"
+    )
+    def test_retry_creates_new_attempt_after_terminal_query_failure(
+        self, mock_get_provider, mock_query
+    ):
+        first_provider = self.create_mock_provider(
+            checkout_id="checkout_first_123",
+            merchant_id="merchant_first_123",
+        )
+        second_provider = self.create_mock_provider(
+            checkout_id="checkout_second_123",
+            merchant_id="merchant_second_123",
+        )
+        mock_get_provider.side_effect = [first_provider, second_provider]
+
+        first = MpesaPaymentService.initiate_payment(
+            booking_id=self.booking.pk,
+            amount=Decimal("100.00"),
+            phone_number="254712345678",
+            recorded_by=self.owner,
+        )
+
+        mock_query.return_value = {
+            "ResponseCode": "0",
+            "ResultCode": "1032",
+            "ResultDesc": "Request cancelled by user.",
+            "CheckoutRequestID": first.checkout_request_id,
+        }
+
+        second = MpesaPaymentService.initiate_payment(
+            booking_id=self.booking.pk,
+            amount=Decimal("100.00"),
+            phone_number="254712345678",
+            recorded_by=self.owner,
+        )
+
+        self.assertNotEqual(second.pk, first.pk)
+        first.refresh_from_db()
+        self.assertEqual(first.status, Payment.Status.FAILED)
+        self.assertEqual(second.status, Payment.Status.PENDING)
+        self.assertEqual(second.checkout_request_id, "checkout_second_123")
+        first_provider.initiate.assert_called_once()
+        second_provider.initiate.assert_called_once()
+        mock_query.assert_called_once_with(
+            checkout_request_id="checkout_first_123"
+        )

@@ -5,7 +5,12 @@ from .models import Payment, PaymentReversal
 from .services import PaymentService, MpesaPaymentService
 from decimal import Decimal
 
-from .providers.mpesa import MpesaClient, MpesaError
+from .providers.mpesa import (
+    MpesaClient,
+    MpesaError,
+    MpesaRejectedError,
+    MpesaOutcomeUnknownError,
+)
 
 def get_authorized_booking(*, booking_id, user, allow_customer=False):
     try:
@@ -84,7 +89,9 @@ class MpesaInitiateSerializer(serializers.Serializer):
                 phone_number=validated_data["phone_number"],
                 recorded_by=request.user,
             )
-        except MpesaError as exc:
+        except MpesaRejectedError as exc:
+            raise serializers.ValidationError({"payment": str(exc)}) from exc
+        except MpesaOutcomeUnknownError as exc:
             from rest_framework.exceptions import APIException
 
             error = APIException(
@@ -93,6 +100,8 @@ class MpesaInitiateSerializer(serializers.Serializer):
             )
             error.status_code = 502
             raise error from exc
+        except MpesaError as exc:
+            raise serializers.ValidationError({"payment": str(exc)}) from exc
 
 
 

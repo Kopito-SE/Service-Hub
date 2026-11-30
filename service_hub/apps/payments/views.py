@@ -100,6 +100,25 @@ class PaymentViewSet(viewsets.GenericViewSet):
 
 
 
+    @action(detail=True, methods=["post"], url_path="mpesa/status")
+    def mpesa_status(self, request, pk=None):
+        """Reconcile a pending M-Pesa payment with Daraja before retrying."""
+        payment = self.get_queryset().filter(pk=pk).first()
+
+        if payment is None:
+            raise NotFound("Payment not found.")
+
+        if payment.method != Payment.Method.MPESA:
+            raise ValidationError({
+                "payment": "Only M-Pesa payments can be reconciled with Daraja."
+            })
+
+        if payment.status == Payment.Status.PENDING:
+            MpesaPaymentService.reconcile_pending_payment(payment)
+            payment.refresh_from_db()
+
+        return Response(PaymentSerializer(payment).data)
+
     @action(detail=True, methods=["post"], url_path="status")
     def set_status(self, request, pk=None):
         payment = self.get_queryset().filter(pk=pk).first()
