@@ -111,7 +111,7 @@ class NotificationService:
                 idempotency_key=delivery_key,
                 defaults={
                     "notification": notification,
-                    "recipient_email": recipient.email,
+                    "recipient_email": recipient_email,
                     "subject": subject,
                     "body": message,
                     "purpose": EmailDelivery.Purpose.NOTIFICATION
