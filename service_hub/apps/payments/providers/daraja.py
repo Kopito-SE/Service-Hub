@@ -6,6 +6,7 @@ from .base import (
 )
 from .mpesa import MpesaClient, MpesaError
 
+from apps.payments.utils.phone import normalize_phone_number
 class DarajaAdapter:
     """
     Adapts Service Hub payment request to Safaricom Daraja.
@@ -34,7 +35,7 @@ class DarajaAdapter:
             )
 
         result = MpesaClient.initiate_stk_push(
-            phone_number=request.phone_number,
+            phone_number=normalize_phone_number(request.phone_number),
             amount=request.amount,
             account_reference=f"SH{request.payment_id}",
             transaction_desc="Service Hub booking"

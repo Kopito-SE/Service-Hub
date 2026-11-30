@@ -1,3 +1,4 @@
+
 import logging
 from decimal import Decimal
 
@@ -11,9 +12,13 @@ from .balances import get_net_paid_amount, get_outstanding_amount
 from apps.bookings.interfaces import (
     BookingInterfaceError,
     get_booking_for_update,
-    get_booking
+    get_booking,
 )
-from apps.events.interfaces import EventsInterface, PaymentFailed, PaymentSucceeded
+from apps.events.interfaces import (
+    EventsInterface,
+    PaymentFailed,
+    PaymentSucceeded,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +63,11 @@ class PaymentService:
         allow_customer=False,
     ):
         booking = PaymentService._get_locked_booking(booking_id)
-        if not (allow_customer and booking.customer_id == recorded_by.pk):
+
+        if not (
+            allow_customer
+            and booking.customer_id == recorded_by.pk
+        ):
             PaymentService._check_business_owner(
                 booking=booking,
                 user=recorded_by,
@@ -73,12 +82,14 @@ class PaymentService:
             })
 
         amount = Decimal(str(amount))
+
         if amount <= 0:
             raise ValidationError({
                 "amount": "Payment amount must be greater than zero."
             })
 
         outstanding = get_outstanding_amount(booking=booking)
+
         if amount > outstanding:
             raise ValidationError({
                 "amount": (
@@ -99,31 +110,59 @@ class PaymentService:
 
     @staticmethod
     @transaction.atomic
-    def change_payment_status(*, payment_id, new_status, user):
-        allowed_statuses = {Payment.Status.SUCCEEDED, Payment.Status.FAILED}
+    def change_payment_status(
+        *,
+        payment_id,
+        new_status,
+        user,
+    ):
+        allowed_statuses = {
+            Payment.Status.SUCCEEDED,
+            Payment.Status.FAILED,
+        }
+
         if new_status not in allowed_statuses:
-            raise ValidationError({"status": "Chose succeeded or failed"})
+            raise ValidationError({
+                "status": "Choose succeeded or failed."
+            })
 
         try:
             initial_payment = Payment.objects.get(pk=payment_id)
+
         except Payment.DoesNotExist:
-            raise ValidationError({"payment": "The selected Payment does not exist"})
+            raise ValidationError({
+                "payment": "The selected Payment does not exist"
+            })
 
-        booking = PaymentService._get_locked_booking(initial_payment.booking_id)
-        PaymentService._check_business_owner(booking=booking, user=user)
+        booking = PaymentService._get_locked_booking(
+            initial_payment.booking_id
+        )
 
-        payment = Payment.objects.select_for_update().get(pk=payment_id)
+        PaymentService._check_business_owner(
+            booking=booking,
+            user=user,
+        )
+
+        payment = Payment.objects.select_for_update().get(
+            pk=payment_id
+        )
 
         if payment.status == new_status:
             return payment
 
         if payment.status != Payment.Status.PENDING:
             raise ValidationError({
-                "status": "Only pending payments can transition to succeeded or failed."
+                "status": (
+                    "Only pending payments can transition "
+                    "to succeeded or failed."
+                )
             })
 
         if new_status == Payment.Status.SUCCEEDED:
-            outstanding = get_outstanding_amount(booking=booking)
+            outstanding = get_outstanding_amount(
+                booking=booking
+            )
+
             if payment.amount > outstanding:
                 raise ValidationError({
                     "amount": (
@@ -144,7 +183,9 @@ class PaymentService:
             })
 
         payment.status = new_status
-        payment.save(update_fields=["status", "updated_at"])
+        payment.save(
+            update_fields=["status", "updated_at"]
+        )
 
         if new_status == Payment.Status.SUCCEEDED:
             event = PaymentSucceeded(
@@ -170,24 +211,99 @@ class PaymentService:
 
     @staticmethod
     @transaction.atomic
-    def reverse_payment(*, payment_id, amount, reason, recorded_by):
+    def mark_provider_payment_failed(
+        *,
+        payment_id,
+        description,
+    ):
+        """
+        Mark a pending payment as failed after a provider
+        definitively rejects the initiation request.
+        """
         try:
-            initial_payment = Payment.objects.get(pk=payment_id)
+            initial_payment = Payment.objects.get(
+                pk=payment_id
+            )
+
         except Payment.DoesNotExist:
             raise ValidationError({
                 "payment": "The selected payment does not exist"
             })
 
-        booking = PaymentService._get_locked_booking(initial_payment.booking_id)
-        PaymentService._check_business_owner(booking=booking, user=recorded_by)
+        booking = PaymentService._get_locked_booking(
+            initial_payment.booking_id
+        )
 
-        payment = Payment.objects.select_for_update().get(pk=payment_id)
+        payment = Payment.objects.select_for_update().get(
+            pk=payment_id
+        )
+
+        # Do not change completed or already failed payments.
+        if payment.status != Payment.Status.PENDING:
+            return payment
+
+        payment.status = Payment.Status.FAILED
+        payment.provider_result_description = str(description)[:255]
+
+        payment.save(
+            update_fields=[
+                "status",
+                "provider_result_description",
+                "updated_at",
+            ]
+        )
+
+        event = PaymentFailed(
+            payment_id=payment.pk,
+            booking_id=booking.id,
+            customer_id=booking.customer_id,
+            guest_customer_id=booking.guest_customer_id,
+            amount=payment.amount,
+        )
+
+        EventsInterface.publish(event)
+
+        return payment
+
+    @staticmethod
+    @transaction.atomic
+    def reverse_payment(
+        *,
+        payment_id,
+        amount,
+        reason,
+        recorded_by,
+    ):
+        try:
+            initial_payment = Payment.objects.get(
+                pk=payment_id
+            )
+
+        except Payment.DoesNotExist:
+            raise ValidationError({
+                "payment": "The selected payment does not exist"
+            })
+
+        booking = PaymentService._get_locked_booking(
+            initial_payment.booking_id
+        )
+
+        PaymentService._check_business_owner(
+            booking=booking,
+            user=recorded_by,
+        )
+
+        payment = Payment.objects.select_for_update().get(
+            pk=payment_id
+        )
+
         if payment.status != Payment.Status.SUCCEEDED:
             raise ValidationError({
                 "payment": "Only successful payments can be reversed"
             })
 
         amount = Decimal(str(amount))
+
         if amount <= 0:
             raise ValidationError({
                 "amount": "Reversal amount must be greater than zero"
@@ -198,7 +314,9 @@ class PaymentService:
             .aggregate(total=Sum("amount"))["total"]
             or Decimal("0.00")
         )
+
         remaining_reversible = payment.amount - already_reversed
+
         if amount > remaining_reversible:
             raise ValidationError({
                 "amount": (
@@ -214,10 +332,50 @@ class PaymentService:
             recorded_by=recorded_by,
         )
 
+    # ---------------------------------------------------------
+    # Payment summary
+    # ---------------------------------------------------------
+
     @staticmethod
-    def get_booking_payment_summary(*, booking, user):
+    def _build_payment_summary(*, booking):
+        """
+        Calculate payment totals for a booking.
+
+        This method performs no user authorization.
+        It is called only by trusted PaymentService methods.
+        """
+        net_paid = get_net_paid_amount(
+            booking=booking
+        )
+
+        outstanding = (
+            booking.price_at_booking - net_paid
+        )
+
+        return {
+            "booking_id": booking.id,
+            "booking_price": booking.price_at_booking,
+            "net_paid": net_paid,
+            "outstanding_balance": max(
+                outstanding,
+                Decimal("0.00"),
+            ),
+        }
+
+    @staticmethod
+    def get_booking_payment_summary(
+        *,
+        booking,
+        user,
+    ):
+        """
+        Retrieve a payment summary after authorization.
+        Used by authenticated customers and business owners.
+        """
         try:
-            booking = get_booking(booking_id=booking.id)
+            booking = get_booking(
+                booking_id=booking.id
+            )
 
         except BookingInterfaceError:
             raise ValidationError({
@@ -225,14 +383,38 @@ class PaymentService:
             })
 
         if booking.customer_id != user.pk:
-            PaymentService._check_business_owner(booking=booking, user=user)
+            PaymentService._check_business_owner(
+                booking=booking,
+                user=user,
+            )
 
-        net_paid = get_net_paid_amount(booking=booking)
-        outstanding = booking.price_at_booking - net_paid
+        return PaymentService._build_payment_summary(
+            booking=booking
+        )
 
-        return {
-            "booking_id": booking.id,
-            "booking_price": booking.price_at_booking,
-            "net_paid": net_paid,
-            "outstanding_balance": max(outstanding, Decimal("0.00")),
-        }
+    @staticmethod
+    def get_booking_payment_summary_for_internal_settlement(
+        *,
+        booking_id,
+    ):
+        """
+        Retrieve payment totals for trusted internal settlement.
+
+        This method does not perform user authorization.
+        It must only be called by trusted backend components,
+        such as Checkout, and must not be exposed through a
+        public API endpoint.
+        """
+        try:
+            booking = get_booking(
+                booking_id=booking_id
+            )
+
+        except BookingInterfaceError:
+            raise ValidationError({
+                "booking": "The selected booking does not exist."
+            })
+
+        return PaymentService._build_payment_summary(
+            booking=booking
+        )

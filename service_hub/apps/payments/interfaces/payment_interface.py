@@ -120,3 +120,27 @@ def get_payment_summary(*, booking_id, user):
         net_paid=summary["net_paid"],
         outstanding_balance=summary["outstanding_balance"]
     )
+
+def get_payment_summary_for_checkout(*, booking_id):
+    """
+    Retrieve payment totals for trusted Checkout settlement.
+
+    This is an internal component operation.
+    It must not be exposed through a public API endpoint.
+    """
+    try:
+        summary = (
+            PaymentService
+            .get_booking_payment_summary_for_internal_settlement(
+                booking_id=booking_id
+            )
+        )
+    except ValidationError as exc:
+        raise PaymentInterfaceError(str(exc)) from exc
+
+    return PaymentSummaryDTO(
+        booking_id=summary["booking_id"],
+        booking_price=summary["booking_price"],
+        net_paid=summary["net_paid"],
+        outstanding_balance=summary["outstanding_balance"]
+    )

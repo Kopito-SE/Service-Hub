@@ -14,12 +14,18 @@ from apps.events.interfaces import(
     PaymentSucceeded
 )
 from ..models import Payment
-from ..providers.mpesa import MpesaClient, MpesaError
+from apps.payments.providers.mpesa import (
+    MpesaError,
+    MpesaRejectedError,
+    MpesaOutcomeUnknownError
+)
 from .balances import get_outstanding_amount
 from .payment_service import PaymentService
 
 from apps.payments.providers.base import PaymentInitiationRequest
 from apps.payments.providers.registry import payment_provider_registry
+
+from apps.payments.utils.phone import normalize_phone_number
 
 logger = logging.getLogger(__name__)
 
@@ -52,12 +58,24 @@ class MpesaPaymentService:
         try:
             result = provider.initiate(request)
 
+        except MpesaRejectedError as exc:
+            PaymentService.mark_provider_payment_failed(
+                payment_id=payment.pk,
+                description=str(exc)
+            )
+            raise
+        except MpesaRejectedError as exc:
+            payment.provider_result_description = str(exc)[:255]
+            payment.save(
+                update_fields=["provider_result_description"]
+            )
+            raise
+
         except MpesaError as exc:
             payment.provider_result_description = str(exc)[:255]
-            payment.save(update_fields=[
-                "provider_result_description",
-                "updated_at",
-            ])
+            payment.save(
+                update_fields=["provider_result_description"]
+            )
             raise
 
         payment.checkout_request_id = result.provider_reference
@@ -194,10 +212,10 @@ class MpesaPaymentService:
                 return False
 
             try:
-                normalized_phone = MpesaClient.normalize_phone_number(
+                normalized_phone = normalize_phone_number(
                     str(callback_phone)
                 )
-                expected_phone = MpesaClient.normalize_phone_number(
+                expected_phone = normalize_phone_number(
                     str(payment.phone_number)
                 )
             except MpesaError:

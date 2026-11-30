@@ -1,6 +1,6 @@
 from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 from django.contrib.auth import get_user_model
 from django.urls import reverse
@@ -12,6 +12,7 @@ from apps.bookings.models import Booking
 from apps.businesses.models import Business
 from apps.payments.models import Payment
 from apps.service_catalog.models import Service
+from apps.payments.providers.base import ProviderInitiationResult
 
 
 User = get_user_model()
@@ -47,14 +48,19 @@ class MpesaInitiationAPITests(APITestCase):
             price_at_booking=Decimal("500.00"),
         )
 
-    @patch("apps.payments.services.mpesa_service.MpesaClient.initiate_stk_push")
-    def test_customer_can_initiate_mpesa_for_own_booking(self, initiate_stk):
-        initiate_stk.return_value = {
-            "CheckoutRequestID": "ws_CO_test_123",
-            "MerchantRequestID": "merchant_test_123",
-            "ResponseCode": "0",
-            "ResponseDescription": "Success",
-        }
+    @patch("apps.payments.providers.registry.payment_provider_registry.get_provider")
+    def test_customer_can_initiate_mpesa_for_own_booking(self, mock_get_provider):
+
+        mock_provider = Mock()
+        mock_provider.initiate.return_value = ProviderInitiationResult(
+            provider_code="daraja",
+            provider_reference="ws_CO_test_123",
+            merchant_reference="merchant_test_123",
+            result_code="0",
+            description="Success"
+        )
+
+        mock_get_provider.return_value = mock_provider
         self.client.force_authenticate(user=self.customer)
 
         response = self.client.post(
@@ -62,21 +68,22 @@ class MpesaInitiationAPITests(APITestCase):
             {
                 "booking": self.booking.pk,
                 "amount": "500.00",
-                "phone_number": "0712345678",
+                "phone_number": "0712345678"
             },
-            format="json",
+            format="json"
         )
-
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         payment = Payment.objects.get(pk=response.data["id"])
+
         self.assertEqual(payment.booking, self.booking)
         self.assertEqual(payment.recorded_by, self.customer)
-        initiate_stk.assert_called_once()
 
-    @patch("apps.payments.services.mpesa_service.MpesaClient.initiate_stk_push")
-    def test_other_customer_cannot_initiate_mpesa_for_booking(
-        self, initiate_stk
-    ):
+        mock_get_provider.assert_called_once_with("daraja")
+        mock_provider.initiate.assert_called_once()
+
+
+    @patch("apps.payments.providers.registry.payment_provider_registry.get_provider")
+    def test_other_customer_cannot_initiate_mpesa_for_booking(self, mock_get_provider):
         self.client.force_authenticate(user=self.other_customer)
 
         response = self.client.post(
@@ -91,4 +98,5 @@ class MpesaInitiationAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(Payment.objects.count(), 0)
-        initiate_stk.assert_not_called()
+
+        mock_get_provider.assert_not_called()
