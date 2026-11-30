@@ -9,9 +9,9 @@ from apps.bookings.interfaces import (
     expire_pending_booking
 )
 from apps.checkout.models import Checkout
-from apps.payments.interfaces import (
+from apps.payments.interfaces.payment_interface import (
     PaymentInterfaceError,
-    get_payment_summary,
+    get_payment_summary_for_checkout,
 )
 
 
@@ -68,7 +68,7 @@ class SettlementService:
             return checkout
 
         try:
-            summary = get_payment_summary(
+            summary = get_payment_summary_for_checkout(
                 booking_id=checkout.booking_id,
                 user=user,
             )

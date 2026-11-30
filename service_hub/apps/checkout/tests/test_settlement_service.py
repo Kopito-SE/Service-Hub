@@ -35,7 +35,7 @@ class SettlementServiceTests(TestCase):
         )
 
     # 1.
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_no_payment_keeps_checkout_pending(self, mock_summary):
         mock_summary.return_value = self.make_summary("0.00")
 
@@ -48,7 +48,7 @@ class SettlementServiceTests(TestCase):
         self.assertIsNone(checkout.completed_at)
 
     # 2.
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_partial_payment_updates_checkout_status(self, mock_summary):
         mock_summary.return_value = self.make_summary("500.00")
 
@@ -65,7 +65,7 @@ class SettlementServiceTests(TestCase):
 
     # 3.
     @patch("apps.checkout.services.settlement_service.confirm_booking")
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_full_payment_completes_checkout(self, mock_summary, mock_confirm_booking):
         mock_summary.return_value = self.make_summary("1500.00")
 
@@ -81,7 +81,7 @@ class SettlementServiceTests(TestCase):
         )
 
     # 4.
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_overpayment_is_rejected(self, mock_summary):
         mock_summary.return_value = self.make_summary("1600.00")
 
@@ -98,7 +98,7 @@ class SettlementServiceTests(TestCase):
         )
 
     # 5.
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_negative_net_payment_is_rejected(self, mock_summary):
         mock_summary.return_value = self.make_summary("-100.00")
 
@@ -109,7 +109,7 @@ class SettlementServiceTests(TestCase):
             )
 
     # 6.
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_mismatched_booking_price_is_rejected(self, mock_summary):
         mock_summary.return_value = SimpleNamespace(
             booking_id=101,
@@ -126,7 +126,7 @@ class SettlementServiceTests(TestCase):
 
     # 7.
     @patch("apps.checkout.services.settlement_service.expire_pending_booking")
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_expired_checkout_is_marked_expired(self, mock_summary, mock_expire_booking):
         self.checkout.expires_at = timezone.now() - timezone.timedelta(seconds=1)
         self.checkout.save(update_fields=["expires_at"])
@@ -143,7 +143,7 @@ class SettlementServiceTests(TestCase):
         mock_summary.assert_not_called()
 
     # 8.
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_completed_checkout_is_not_reopened(self, mock_summary):
         self.checkout.status = Checkout.Status.COMPLETED
         self.checkout.save(update_fields=["status"])
@@ -157,7 +157,7 @@ class SettlementServiceTests(TestCase):
         mock_summary.assert_not_called()
 
     # 9.
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_cancelled_checkout_is_not_reopened(self, mock_summary):
         self.checkout.status = Checkout.Status.CANCELLED
         self.checkout.save(update_fields=["status"])
@@ -171,7 +171,7 @@ class SettlementServiceTests(TestCase):
         mock_summary.assert_not_called()
 
     # 10.
-    @patch("apps.checkout.services.settlement_service.get_payment_summary")
+    @patch("apps.checkout.services.settlement_service.get_payment_summary_for_checkout")
     def test_payment_interface_error_is_converted(self, mock_summary):
         mock_summary.side_effect = PaymentInterfaceError(
             "Payment summary unavailable."
