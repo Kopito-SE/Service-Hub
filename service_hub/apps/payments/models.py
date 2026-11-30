@@ -80,6 +80,8 @@ class Payment(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="recorded_payments",
+        null=True,
+        blank=True
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -134,6 +136,8 @@ class PaymentReversal(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="recorded_payment_reversals",
+        null=True,
+        blank=True
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
