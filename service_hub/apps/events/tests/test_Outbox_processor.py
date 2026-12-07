@@ -33,6 +33,7 @@ class OutboxProcessorTests(TestCase):
         self.event = BookingCreated(
             booking_id=20,
             customer_id=5,
+            guest_customer_id=None,
             service_name="Haircut"
         )
 
@@ -108,6 +109,7 @@ class OutboxProcessorTests(TestCase):
             payload={
                 "booking_id": 20,
                 "customer_id": 5,
+                "guest_customer_id": None,
                 "service_name": "Haircut"
             },
         )
@@ -141,6 +143,7 @@ class OutboxProcessorTests(TestCase):
             payload={
                 "booking_id": 20,
                 "customer_id": 5,
+                "guest_customer_id": None,
                 "service_name": "Haircut"
             },
         )
@@ -170,6 +173,7 @@ class OutboxProcessorTests(TestCase):
             payload={
                 "booking_id": 25,
                 "customer_id": 5,
+                "guest_customer_id": None,
                 "service_name": "Haircut"
             },
         )
@@ -209,6 +213,7 @@ class ClaimDeliveryConcurrencyTests(TransactionTestCase):
             payload={
                 "booking_id": 1,
                 "customer_id": 1,
+                "guest_customer_id": None,
                 "service_name": "Haircut",
             },
         )
@@ -262,6 +267,7 @@ class ClaimDeliveryConcurrencyTests(TransactionTestCase):
             payload={
                 "booking_id": 99,
                 "customer_id": 7,
+                "guest_customer_id": None,
                 "service_name": "Haircut"
             },
         )

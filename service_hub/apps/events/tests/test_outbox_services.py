@@ -12,6 +12,7 @@ class OutboxServiceTests(TestCase):
         event = BookingCreated(
             booking_id=15,
             customer_id=8,
+            guest_customer_id=None,
             service_name="Haircut"
         )
 
@@ -70,6 +71,7 @@ class OutboxServiceTests(TestCase):
         event = BookingCreated(
             booking_id=15,
             customer_id=8,
+            guest_customer_id=None,
             service_name="Haircut",
         )
 

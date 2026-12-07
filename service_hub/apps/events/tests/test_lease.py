@@ -17,6 +17,7 @@ class DeliveryLeaseTests(TransactionTestCase):
             payload={
                 "booking_id": 1,
                 "customer_id": 1,
+                "guest_customer_id": None,
                 "service_name": "Nail Polishing"
             },
         )
