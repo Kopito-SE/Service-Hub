@@ -74,7 +74,7 @@ MY_INSTALLED_APPS = [
     'apps.events', #.apps.EventConfig
     'apps.customers',
     'apps.checkout.apps.CheckoutConfig'
-
+    
 ]
 
 INSTALLED_APPS = SYSTEM_APPS + MY_INSTALLED_APPS

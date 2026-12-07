@@ -31,3 +31,4 @@ main.py
 # OS
 .DS_Store
 Thumbs.db
+celerybeat-schedule*
