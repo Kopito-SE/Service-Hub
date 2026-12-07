@@ -99,6 +99,7 @@ services:
     image: service-hub:dev
     container_name: service-hub-beat
     command: celery -A config.celery:app beat --loglevel=INFO --schedule=/var/lib/celery/beat/celerybeat-schedule
+    user: root
     env_file:
       - ./service_hub/.env
 
