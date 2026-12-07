@@ -1,6 +1,4 @@
 from datetime import timedelta
-
-from OpenSSL.rand import status
 from django.db.models import Count, Q
 from django.utils import timezone
 from apps.events.models import EventDelivery, EventOutbox
