@@ -56,3 +56,36 @@ class AuthenticatedCheckoutSerializer(serializers.Serializer):
             customer=request.user,
             **validated_data
         )
+
+class CheckoutPaymentSerializer(serializers.Serializer):
+    phone_number = serializers.CharField(
+        max_length=20,
+        trim_whitespace=True
+    )
+
+    def validate_phone_number(self, value):
+        normalized = "".join(
+            character for character in value
+            if character.isdigit()
+        )
+
+        if normalized.startswith("0") and len(normalized) == 10:
+            normalized = "254" + normalized[1:]
+
+        elif normalized.startswith("7") and len(normalized) == 9:
+            normalized = "254" + normalized
+
+        elif normalized.startswith("1") and len(normalized) == 9:
+            normalized = "254" + normalized
+
+        if (
+                len(normalized) != 12
+                or not normalized.startswith("254")
+                or normalized[3] not in "17"
+        ):
+            raise serializers.ValidationError(
+                "Enter a valid Kenyan Mobile number."
+            )
+
+        return normalized
+
