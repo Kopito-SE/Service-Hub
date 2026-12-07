@@ -1,0 +1,127 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: service-hub:dev
+    container_name: service-hub-web
+    command: python manage.py runserver 0.0.0.0:8000
+    env_file:
+      - ./service_hub/.env
+
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+
+    ports:
+      - "8000:8000"
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+    restart: unless-stopped
+
+  db:
+    image: postgres:17
+    container_name: service-hub-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+
+    ports:
+      - "5433:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: service-hub-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: service-hub-pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:?PGADMIN_DEFAULT_EMAIL is required}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:?PGADMIN_DEFAULT_PASSWORD is required}
+      PGADMIN_CONFIG_ALLOW_SPECIAL_EMAIL_DOMAINS: "['local']"
+    ports:
+      - "127.0.0.1:5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    image: service-hub:dev
+    container_name: service-hub-worker
+    command: celery -A config.celery:app worker --loglevel=INFO --concurrency=2
+    env_file:
+      - ./service_hub/.env
+
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  beat:
+    image: service-hub:dev
+    container_name: service-hub-beat
+    command: celery -A config.celery:app beat --loglevel=INFO --schedule=/var/lib/celery/beat/celerybeat-schedule
+    env_file:
+      - ./service_hub/.env
+
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+
+    volumes:
+      - celery_beat_data:/var/lib/celery/beat
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+
+
+
+volumes:
+  postgres_data:
+  redis_data:
+  pgadmin_data:
+  celery_beat_data:
+
