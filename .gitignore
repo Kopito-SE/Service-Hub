@@ -31,5 +31,4 @@ main.py
 # OS
 .DS_Store
 Thumbs.db
-celerybeat-schedule*
-service_hub\celerybeat-schedule-wal
+service_hub/celerybeat-schedule*
