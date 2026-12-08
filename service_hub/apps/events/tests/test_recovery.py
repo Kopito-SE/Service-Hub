@@ -14,6 +14,7 @@ class ExhaustedDeliveryTests(TestCase):
             payload={
                 "booking_id": 10,
                 "customer_id": 5,
+                "guest_customer_id": None,
                 "service_name": "Haircut"
             },
             status=EventOutbox.Status.PROCESSING,

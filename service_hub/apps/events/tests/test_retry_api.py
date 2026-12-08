@@ -28,6 +28,7 @@ class ManualRetryAPITests(APITestCase):
             payload={
                 "booking_id": 10,
                 "customer_id": 5,
+                "guest_customer_id": None,
                 "service_name": "Haircut",
             },
             status=EventOutbox.Status.DEAD
@@ -130,6 +131,7 @@ class RetryHistoryAPITests(APITestCase):
             payload={
                 "booking_id": 20,
                 "customer_id": 1,
+                "guest_customer_id": None,
                 "service_name": "Haircut"
             },
             status=EventOutbox.Status.PROCESSING,

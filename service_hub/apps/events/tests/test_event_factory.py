@@ -12,6 +12,7 @@ class EventFactoryTest(SimpleTestCase):
         payload = {
             "booking_id": 10,
             "customer_id": 5,
+            "guest_customer_id": None,
             "service_name": "Haircut"
         }
         event = reconstruct_event(
@@ -24,6 +25,7 @@ class EventFactoryTest(SimpleTestCase):
             BookingCreated(
                 booking_id=10,
                 customer_id=5,
+                guest_customer_id=None,
                 service_name="Haircut"
             ),
         )
@@ -33,6 +35,7 @@ class EventFactoryTest(SimpleTestCase):
             "payment_id": 1,
             "booking_id": 10,
             "customer_id": 5,
+            "guest_customer_id": None,
             "amount": "1500.50"
         }
 

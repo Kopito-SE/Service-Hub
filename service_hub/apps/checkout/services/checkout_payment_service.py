@@ -1,0 +1,120 @@
+from dataclasses import dataclass
+from decimal import Decimal
+
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from apps.checkout.models import Checkout
+from apps.checkout.services.checkout_service import CheckoutService
+
+from apps.payments.interfaces.payment_interface import (
+    PaymentInterfaceError,
+    initiate_mpesa_payment,
+    get_payment_summary_for_checkout
+)
+
+@dataclass(frozen=True)
+class CheckoutPaymentDTO:
+    checkout_id: int
+    booking_id: int
+    payment: object
+
+class CheckoutPaymentService:
+
+    @staticmethod
+    def initiate_mpesa_payment(
+            *,
+            checkout_id,
+            phone_number,
+            user=None,
+            guest_access_token=None
+    ):
+        # Retrieve and Authorize the checkout
+        if guest_access_token is not None:
+
+            if user is not None:
+                raise ValidationError(
+                    "User either authenticated or guest access"
+                )
+
+            checkout = CheckoutService.verify_guest_access(
+                checkout_id=checkout_id,
+                access_token=guest_access_token
+            )
+
+            recorded_by=None
+            allow_guest=True
+
+        else:
+            if not user or not user.is_authenticated:
+                raise ValidationError(
+                    "Authenticated or guest checkout access is required"
+                )
+
+            try:
+                checkout = Checkout.objects.get(
+                    pk=checkout_id,
+                    customer_id=user.pk,
+                    guest_customer_id__isnull=True
+                )
+
+            except Checkout.DoesNotExist as exc:
+                raise ValidationError(
+                    "Checkout session could not be found"
+                ) from exc
+
+            recorded_by = user
+            allow_guest = False
+
+        # Checkout lifecycle Validation
+        if checkout.status not in {Checkout.Status.PENDING,Checkout.Status.PARTIALLY_PAID}:
+            raise ValidationError(
+                "This checkout cannot accept payments"
+            )
+
+        if timezone.now() >= checkout.expires_at:
+            raise ValidationError(
+                "This checkout has expired"
+            )
+
+        # Payments remains the source of Truth for balances
+        try:
+            summary = get_payment_summary_for_checkout(
+                booking_id=checkout.booking_id
+            )
+
+        except PaymentInterfaceError as exc:
+            raise ValidationError(
+                "Unable to retrieve the outstanding balance"
+            ) from exc
+
+        if summary.booking_price != checkout.amount_due:
+            raise ValidationError(
+                "Checkout amount does not match booking price"
+            )
+
+        if summary.outstanding_balance <= 0:
+            raise ValidationError(
+                "There is no outstanding balance."
+            )
+
+        # Initiate payment through the Payments Public Interface
+        try:
+            payment = initiate_mpesa_payment(
+                booking_id=checkout.booking_id,
+                amount=summary.outstanding_balance,
+                phone_number=phone_number,
+                recorded_by=recorded_by,
+                allow_guest=allow_guest
+            )
+
+        except PaymentInterfaceError as exc:
+            raise ValidationError(
+                "Unable to Initiate M-Pesa payment."
+            ) from exc
+
+        return CheckoutPaymentDTO(
+            checkout_id=checkout.pk,
+            booking_id=checkout.booking_id,
+            payment=payment
+        )

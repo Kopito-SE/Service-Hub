@@ -1,6 +1,7 @@
 from unittest.mock import patch, Mock
 from django.test import TestCase, override_settings
 from apps.payments.providers.mpesa import MpesaClient, MpesaError
+from django.core.cache import cache
 from config.settings import MPESA_BASE_URL, MPESA_CONSUMER_KEY
 
 @override_settings(
@@ -10,10 +11,13 @@ from config.settings import MPESA_BASE_URL, MPESA_CONSUMER_KEY
     MPESA_CONSUMER_SECRET="test-consumer-secret",
     MPESA_SHORTCODE="174379",
     MPESA_PASSKEY="test-passkey",
-    MPESA_CALLBACK_URL="https://example.ngrok-free.app/api/payments/mpesa/callback/",
+    MPESA_CALLBACK_URL="https://example.ngrok-free.app/api/payments/payment/callback/",
 )
 
 class MpesaClientTest(TestCase):
+    def setUp(self):
+        cache.clear()
+
     def test_normalizes_kenyan_phone_numbers(self):
         self.assertEqual(
             MpesaClient.normalize_phone_number("0712345678"),
@@ -73,9 +77,59 @@ class MpesaClientTest(TestCase):
         self.assertEqual(payload["PartyA"], "254712345678")
         self.assertEqual(
             payload["CallBackURL"],
-            "https://example.ngrok-free.app/api/payments/mpesa/callback/",
+            "https://example.ngrok-free.app/api/payments/payment/callback/",
         )
         self.assertEqual(
             request_kwargs["headers"]["Authorization"],
             "Bearer fake-access-token"
         )
+    @patch("apps.payments.providers.mpesa.requests.post")
+    @patch("apps.payments.providers.mpesa.requests.get")
+    def test_stk_query_returns_provider_result(self, mock_get, mock_post):
+        token_response = Mock()
+        token_response.json.return_value = {
+            "access_token": "fake-access-token",
+            "expires_in": "3599",
+        }
+        token_response.raise_for_status.return_value = None
+        mock_get.return_value = token_response
+
+        query_response = Mock()
+        query_response.status_code = 200
+        query_response.ok = True
+        query_response.json.return_value = {
+            "ResponseCode": "0",
+            "ResponseDescription": "The service request has been accepted successfully",
+            "MerchantRequestID": "merchant-123",
+            "CheckoutRequestID": "checkout-123",
+            "ResultCode": "1032",
+            "ResultDesc": "Request cancelled by user.",
+        }
+        mock_post.return_value = query_response
+
+        result = MpesaClient.query_stk_push(
+            checkout_request_id="checkout-123"
+        )
+
+        self.assertEqual(result["ResultCode"], "1032")
+        self.assertEqual(result["CheckoutRequestID"], "checkout-123")
+        self.assertEqual(mock_get.call_count, 1)
+        self.assertEqual(mock_post.call_count, 1)
+        self.assertIn(
+            "/mpesa/stkpushquery/v1/query",
+            mock_post.call_args.args[0],
+        )
+
+    @patch("apps.payments.providers.mpesa.requests.get")
+    def test_access_token_is_cached(self, mock_get):
+        token_response = Mock()
+        token_response.json.return_value = {
+            "access_token": "cached-token",
+            "expires_in": "3599",
+        }
+        token_response.raise_for_status.return_value = None
+        mock_get.return_value = token_response
+
+        self.assertEqual(MpesaClient.get_access_token(), "cached-token")
+        self.assertEqual(MpesaClient.get_access_token(), "cached-token")
+        mock_get.assert_called_once()

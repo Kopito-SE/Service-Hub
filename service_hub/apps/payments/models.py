@@ -1,8 +1,6 @@
-
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
-
 
 class Payment(models.Model):
     class Method(models.TextChoices):
@@ -82,6 +80,8 @@ class Payment(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="recorded_payments",
+        null=True,
+        blank=True
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -136,6 +136,8 @@ class PaymentReversal(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="recorded_payment_reversals",
+        null=True,
+        blank=True
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -156,6 +158,4 @@ class PaymentReversal(models.Model):
 
     def __str__(self):
         return f"Reversal {self.pk} - Payment {self.payment_id}"
-
-
 
