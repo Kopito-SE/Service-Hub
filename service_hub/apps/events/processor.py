@@ -10,11 +10,76 @@ from django.utils import timezone
 from apps.events.dispatcher import get_handler
 from apps.events.event_factory import reconstruct_event
 from apps.events.models import EventDelivery, EventOutbox
-from apps.events.dead_letter import notify_dead_delivery, mark_delivery_alerted
+from apps.checkout.interfaces.checkout_interface import (
+    refresh_checkout_status_from_event,
+    CheckoutInterfaceError,
+)
+from apps.events.dead_letter import (
+    notify_dead_delivery,
+    mark_delivery_alerted
+)
 
 
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_user_from_event(event):
+    """Resolve a user instance from a payment event.
+
+    The PaymentSucceeded event contains ``customer_id`` or
+    ``guest_customer_id``. This function maps those identifiers to a
+    Django ``User`` instance suitable for passing to
+    ``SettlementService.refresh_checkout_status``.
+
+    For registered customers (``customer_id`` present), the function returns
+    the corresponding ``User`` instance.  The ``user.pk`` is then used by
+    ``PaymentService.get_booking_payment_summary`` for authorization
+    checks against ``booking.customer_id``.
+
+    For guest checkouts (``guest_customer_id`` present, ``customer_id``
+    absent), the function returns a ``SimpleNamespace`` wrapper holding the
+    guest customer ID as ``pk``.  The settlement service internally handles
+    the guest context without requiring a Django ``User`` instance.
+
+    Args:
+        event: A reconstructed event instance from the events pipeline.
+
+    Returns:
+        A ``User`` or ``SimpleNamespace`` instance resolved from the event
+        identifiers, consistent with the expected ``user.pk`` interface.
+
+    Raises:
+        ValueError: If the event does not contain a resolvable user
+            identifier.
+    """
+    from django.contrib.auth import get_user_model
+    from types import SimpleNamespace
+
+    User = get_user_model()
+
+    customer_id = getattr(event, "customer_id", None)
+    guest_customer_id = getattr(event, "guest_customer_id", None)
+
+    if customer_id is not None:
+        try:
+            return User.objects.get(pk=customer_id)
+        except User.DoesNotExist:
+            raise ValueError(
+                f"PaymentSucceeded event customer_id={customer_id} "
+                f"does not map to an existing User."
+            )
+
+    if guest_customer_id is not None:
+        # For guest checkouts, return a SimpleNamespace with the guest
+        # customer ID as pk.  The SettlementService and PaymentService
+        # handle guest contexts internally (e.g. internal settlement calls
+        # bypass the customer_id authorization check).
+        return SimpleNamespace(pk=guest_customer_id)
+
+    raise ValueError(
+        "PaymentSucceeded event must contain customer_id or guest_customer_id."
+    )
 
 # Processor configuration
 RECOVERY_TIMEOUT = timedelta(minutes=5)
@@ -216,23 +281,54 @@ def process_delivery(delivery_id, claim_token):
 
     try:
         event_record = delivery.event
-        event = reconstruct_event(event_record.event_type,event_record.payload)
+        event = reconstruct_event(event_record.event_type, event_record.payload)
         event_class = type(event)
 
-        handler = get_handler(event_class,delivery.handler_key)
+        handler = get_handler(event_class, delivery.handler_key)
 
         if handler is None:
             raise LookupError(
                 f"Handler not registered: {delivery.handler_key}"
             )
+
         # Execute outside the database transaction.
         # While automatically renewing the processing lease.
         _execute_handler_with_heartbeat(
             handler=handler,
             event=event,
             delivery_id=delivery_id,
-            claim_token=claim_token
+            claim_token=claim_token,
         )
+
+        # Event-driven settlement: use the Checkout public interface
+        # to refresh checkout status after a successful payment.
+        # This depends on the interface, not on SettlementService directly.
+        try:
+            # Resolve the user from the event payload.
+            # PaymentSucceeded has customer_id or guest_customer_id.
+            user = _resolve_user_from_event(event)
+
+            refresh_checkout_status_from_event(
+                booking_id=event.booking_id,
+                user=user,
+            )
+        except CheckoutInterfaceError as exc:
+            # Settlement interface errors are logged but do not fail the
+            # overall delivery — the payment-success notification has already
+            # been sent, and settlement is best-effort idempotent.
+            logger.warning(
+                "Checkout settlement interface error for delivery %s: %s",
+                delivery_id,
+                exc,
+            )
+        except Exception as exc:
+            # Unexpected errors are logged; settlement failure does not
+            # prevent the delivery from being marked successful.
+            logger.exception(
+                "Unexpected checkout settlement error for delivery %s: %s",
+                delivery_id,
+                exc,
+            )
 
     except Exception as exc:
         logger.exception(

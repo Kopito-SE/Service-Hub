@@ -30,6 +30,7 @@ class OutboxMonitoringAPITests(APITestCase):
             payload={
                 "booking_id": 1,
                 "customer_id": 1,
+                "guest_customer_id": None,
                 "service_name": "Haircut"
             },
         )
@@ -67,6 +68,3 @@ class OutboxMonitoringAPITests(APITestCase):
         self.assertIn("deliveries", response.data)
         self.assertIn("stale_deliveries", response.data)
         self.assertIn("unalerted_dead_deliveries", response.data)
-
-
-

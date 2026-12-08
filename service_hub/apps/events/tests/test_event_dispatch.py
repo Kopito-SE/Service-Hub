@@ -20,6 +20,7 @@ class EventDispatcherTests(SimpleTestCase):
         return BookingCreated(
             booking_id=1,
             customer_id=10,
+            guest_customer_id=None,
             service_name="Haircut",
         )
 

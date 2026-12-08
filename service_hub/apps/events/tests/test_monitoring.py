@@ -12,6 +12,7 @@ class OutboxMonitoringTests(TestCase):
             payload={
                 "booking_id": 1,
                 "customer_id": 1,
+                "guest_customer_id": None,
                 "service_name": "Haircut",
             },
         )
