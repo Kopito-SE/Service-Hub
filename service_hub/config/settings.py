@@ -43,13 +43,7 @@ SECRET_KEY = os.getenv("SECRET_KEY")
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = [
-    'localhost',
-    '127.0.0.1',
-    '.ngrok-free.dev',
-    '.ngrok.io',
-    '.ngrok-free.app'
-]
+ALLOWED_HOSTS = []
 
 
 # Application definition
@@ -72,9 +66,10 @@ MY_INSTALLED_APPS = [
     'apps.payments',
     'apps.notifications', #.apps.notificationConfig
     'apps.events', #.apps.EventConfig
+    'apps.checkout',
     'apps.customers',
-    'apps.checkout.apps.CheckoutConfig'
-    
+    'rest_framework'
+
 ]
 
 INSTALLED_APPS = SYSTEM_APPS + MY_INSTALLED_APPS
