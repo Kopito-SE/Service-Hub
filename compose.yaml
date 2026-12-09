@@ -3,26 +3,23 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-
     image: service-hub:dev
     container_name: service-hub-web
     command: python manage.py runserver 0.0.0.0:8000
     env_file:
       - ./service_hub/.env
-
+    volumes:
+      - ./service_hub:/app/service_hub
     environment:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
-
     ports:
       - "8000:8000"
-
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
-
     restart: unless-stopped
 
   db:
@@ -32,13 +29,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-
     ports:
       - "5433:5432"
-
     volumes:
       - postgres_data:/var/lib/postgresql/data
-
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -83,11 +77,9 @@ services:
     command: celery -A config.celery:app worker --loglevel=INFO --concurrency=2
     env_file:
       - ./service_hub/.env
-
     environment:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
-
     depends_on:
       db:
         condition: service_healthy
@@ -102,14 +94,11 @@ services:
     user: root
     env_file:
       - ./service_hub/.env
-
     environment:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
-
     volumes:
       - celery_beat_data:/var/lib/celery/beat
-
     depends_on:
       db:
         condition: service_healthy
@@ -117,12 +106,8 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-
-
-
 volumes:
   postgres_data:
   redis_data:
   pgadmin_data:
   celery_beat_data:
-
