@@ -30,6 +30,7 @@ class OTPService:
 
         recent_otps = EmailVerificationOTP.objects.filter(
             user=user,
+            purpose=purpose,
             created_at__gte=now - timedelta(hours=24)
         )
         if recent_otps.count() >= cls.MAX_DAILY_OTP:
@@ -47,6 +48,7 @@ class OTPService:
             )
         EmailVerificationOTP.objects.filter(
             user=user,
+            purpose=purpose,
             is_used=False
         ).update(is_used=True)
 
@@ -54,6 +56,7 @@ class OTPService:
 
         otp = EmailVerificationOTP.objects.create(
             user=user,
+            purpose=purpose,
             code_hash=cls.hash_code(code),
             expires_at = now + timedelta(minutes=cls.OTP_EXPIRY_MINUTES)
         )

@@ -30,7 +30,11 @@ class VerificationService:
             else:
                 verification = (
                     EmailVerificationOTP.objects.select_for_update()
-                    .filter(user=user, is_used=False)
+                    .filter(
+                        user=user,
+                        is_used=False,
+                        purpose=Purpose.EMAIL_VERIFICATION
+                    )
                     .order_by("-created_at")
                     .first()
                 )
