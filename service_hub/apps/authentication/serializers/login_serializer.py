@@ -13,15 +13,22 @@ class EmailLoginSerializer(serializers.Serializer):
     def validate(self, attrs):
         email = attrs["email"]
         password = attrs["password"]
+        try:
+            user = User.objects.get(email__iexact=email)
+        except User.DoesNotExist:
+            raise AuthenticationFailed("Invalid email or password")
+        except User.MultipleObjectsReturned:
+            raise AuthenticationFailed("Invalid email or password.")
 
-        users = User.objects.filter(email__iexact=email)
+        if not user.check_password(password):
+            raise AuthenticationFailed("Invalid email or password.")
 
-        if users.count() != 1:
+        if not user.is_active:
             raise AuthenticationFailed("Invalid email or password.")
 
         refresh = RefreshToken.for_user(user)
 
         return {
             "refresh": str(refresh),
-            "access": str(refresh.access_token),
+            "access": str(refresh.access_token)
         }

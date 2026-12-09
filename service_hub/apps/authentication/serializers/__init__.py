@@ -5,11 +5,17 @@ from .registration_serializer import (
     ResendVerificationSerializer,
     EmailVerificationSerializer
 )
+from .password_reset_serializer import (
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer
+)
 
 __all__ = [
     "EmailLoginSerializer",
     "LogoutSerializer",
     "RegistrationSerializer",
     "ResendVerificationSerializer",
-    "EmailVerificationSerializer"
+    "EmailVerificationSerializer",
+    "PasswordResetRequestSerializer",
+    "PasswordResetConfirmSerializer"
 ]

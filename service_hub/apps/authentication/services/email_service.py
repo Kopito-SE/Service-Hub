@@ -18,3 +18,15 @@ class AuthenticationEmailService:
             message=message,
             recipient=email
         )
+
+    @staticmethod
+    def send_password_reset_email(*, email, otp):
+        send_authentication_email.delay(
+            subject="Service Hub password reset",
+            message=(
+                f"Your Password reset code is {otp}. \n"
+                "It expires in 10 minutes.\n"
+                "If you did not request this, ignore this email"
+            ),
+            recipient=email
+        )

@@ -5,6 +5,10 @@ from .registration_views import (
     ResendVerificationView
 )
 from .token_views import RefreshView, LoginView
+from .password_reset_views import (
+    PasswordResetConfirmView,
+    PasswordResetRequestView
+)
 
 __all__ = [
     "LogoutView",
@@ -12,5 +16,7 @@ __all__ = [
     "EmailVerificationView",
     "ResendVerificationView",
     "RefreshView",
-    "LoginView"
+    "LoginView",
+    "PasswordResetRequestView",
+    "PasswordResetConfirmView"
 ]

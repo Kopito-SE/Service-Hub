@@ -25,7 +25,7 @@ class OTPService:
         ).hexdigest()
 
     @classmethod
-    def  create_verification_otp(cls, user):
+    def  create_verification_otp(cls, user, *, purpose):
         now = timezone.now()
 
         recent_otps = EmailVerificationOTP.objects.filter(
