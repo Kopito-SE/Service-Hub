@@ -43,7 +43,7 @@ class VerificationService:
                     error = "Verification attempt limit reached"
 
                 elif not hmac.compare_digest(
-                    OTPService.hash_code(otp), verificatio.code_hash
+                    OTPService.hash_code(otp), verification.code_hash
                 ):
                     verification.attempt_count += 1
 
@@ -56,7 +56,7 @@ class VerificationService:
                     error = "Invalid verification code"
                 else:
                     verification.is_used = True
-                    verification.save(updated_fields=["is_used"])
+                    verification.save(update_fields=["is_used"])
 
                     user.is_active = True
                     user.save(update_fields=["is_active"])

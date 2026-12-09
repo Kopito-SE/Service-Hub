@@ -6,6 +6,11 @@ from django.db import models
 from django.utils import timezone
 
 class EmailVerificationOTP(models.Model):
+    class Purpose(models.TextChoices):
+        EMAIL_VERIFICATION = "email_verification", "Email Verification"
+        PASSWORD_RESET = "password_reset", "Password Reset"
+        PASSWORD_CHANGE = "password_change", "Password Change"
+
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -19,6 +24,12 @@ class EmailVerificationOTP(models.Model):
 
     is_used = models.BooleanField(default=False)
     attempt_count = models.PositiveSmallIntegerField(default=0)
+    purpose = models.CharField(
+        max_length=30,
+        choices=Purpose.choices,
+        default=Purpose.EMAIL_VERIFICATION
+    )
 
     def is_expired(self):
         return timezone.now() >= self.expires_at
+
