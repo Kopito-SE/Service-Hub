@@ -9,6 +9,10 @@ from .password_reset_serializer import (
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer
 )
+from .password_change_serializer import (
+    PasswordChangeConfirmSerializer,
+    PasswordChangeRequestSerializer
+)
 
 __all__ = [
     "EmailLoginSerializer",
@@ -17,5 +21,7 @@ __all__ = [
     "ResendVerificationSerializer",
     "EmailVerificationSerializer",
     "PasswordResetRequestSerializer",
-    "PasswordResetConfirmSerializer"
+    "PasswordResetConfirmSerializer",
+    "PasswordChangeRequestSerializer",
+    "PasswordChangeConfirmSerializer"
 ]

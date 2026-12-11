@@ -10,6 +10,11 @@ from .password_reset_views import (
     PasswordResetRequestView
 )
 
+from .password_change_views import (
+    PasswordChangeRequestView,
+    PasswordChangeConfirmView
+)
+
 __all__ = [
     "LogoutView",
     "RegistrationView",
@@ -18,5 +23,7 @@ __all__ = [
     "RefreshView",
     "LoginView",
     "PasswordResetRequestView",
-    "PasswordResetConfirmView"
+    "PasswordResetConfirmView",
+    "PasswordChangeConfirmView",
+    "PasswordChangeRequestView"
 ]

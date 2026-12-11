@@ -30,3 +30,15 @@ class AuthenticationEmailService:
             ),
             recipient=email
         )
+
+    @staticmethod
+    def send_password_change_otp(*, email, otp):
+        send_authentication_email.delay(
+            subject="Service Hub password change verification",
+            message=(
+                f"Your password change verification code is {otp}.\n"
+                "It expires in 10 minutes.\n"
+                "If you did not request this, secure your account immediately."
+            ),
+            recipient=email
+        )
