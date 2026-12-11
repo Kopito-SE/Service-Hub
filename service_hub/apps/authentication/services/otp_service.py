@@ -102,7 +102,7 @@ class OTPService:
 
         elif purpose == EmailVerificationOTP.Purpose.PASSWORD_RESET:
             AuthenticationEmailService.send_password_reset_email(
-                emaiil=email,
+                email=email,
                 otp=code
             )
 

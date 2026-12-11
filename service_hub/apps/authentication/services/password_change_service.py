@@ -8,7 +8,6 @@ from rest_framework.exceptions import ValidationError
 
 from apps.authentication.models import EmailVerificationOTP
 from apps.authentication.services.otp_service import OTPService
-from apps.authentication.services.email_service import AuthenticationEmailService
 
 from rest_framework_simplejwt.token_blacklist.models import (
     BlacklistedToken,
@@ -29,16 +28,9 @@ class PasswordChangeService:
                 {"current_password": "Current password is incorrect."}
             )
 
-        otp, code = OTPService.issue_and_send(
-            user,
+        OTPService.issue_and_send(
+            user_id=user.pk,
             purpose=EmailVerificationOTP.Purpose.PASSWORD_CHANGE
-        )
-
-        transaction.on_commit(
-            lambda: AuthenticationEmailService.send_password_change_otp(
-                email=user.email,
-                otp=code
-            )
         )
 
     @staticmethod
