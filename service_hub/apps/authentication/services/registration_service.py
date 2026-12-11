@@ -2,8 +2,6 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 
 from apps.authentication.services.otp_service import OTPService
-from apps.authentication.services.email_service import AuthenticationEmailService
-
 from apps.authentication.models import EmailVerificationOTP
 
 User = get_user_model()
@@ -18,16 +16,9 @@ class RegistrationService:
             password=password,
             is_active=False
         )
-        otp, code = OTPService.create_verification_otp(
-            user,
+        OTPService.issue_and_send(
+            user_id=user.pk,
             purpose=EmailVerificationOTP.Purpose.EMAIL_VERIFICATION
-        )
-
-        transaction.on_commit(
-            lambda: AuthenticationEmailService.send_verification_email(
-                email=user.email,
-                otp=code,
-            )
         )
 
         return user

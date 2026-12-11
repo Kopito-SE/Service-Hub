@@ -29,7 +29,7 @@ class PasswordChangeService:
                 {"current_password": "Current password is incorrect."}
             )
 
-        otp, code = OTPService.create_verification_otp(
+        otp, code = OTPService.issue_and_send(
             user,
             purpose=EmailVerificationOTP.Purpose.PASSWORD_CHANGE
         )

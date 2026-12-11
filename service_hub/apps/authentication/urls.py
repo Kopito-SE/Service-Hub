@@ -2,7 +2,6 @@ from django.urls import path
 from apps.authentication.views import (
     RegistrationView,
     EmailVerificationView,
-    ResendVerificationView,
     LoginView,
     RefreshView,
     LogoutView,
@@ -10,6 +9,12 @@ from apps.authentication.views import (
     PasswordResetConfirmView,
     PasswordChangeRequestView,
     PasswordChangeConfirmView
+)
+
+from apps.authentication.views.resend_otp_view import (
+    ResendEmailVerificationView,
+    ResendPasswordResetView,
+    ResendPasswordChangeView,
 )
 
 urlpatterns = [
@@ -25,8 +30,9 @@ urlpatterns = [
         name="verify-email"
     ),
 
-    path("resend-verification/",
-         ResendVerificationView.as_view(),
+    path(
+        "resend-verification/",
+         ResendEmailVerificationView.as_view(),
          name="resend-verification"
     ),
 
@@ -36,32 +42,50 @@ urlpatterns = [
         name="login"
     ),
 
-    path("refresh/",
+    path(
+        "refresh/",
          RefreshView.as_view(),
          name="token-refresh"
     ),
 
-    path("logout/",
+    path(
+        "logout/",
          LogoutView.as_view(),
          name="logout"
     ),
 
-    path("password-reset/request/",
+    path(
+        "password-reset/request/",
          PasswordResetRequestView.as_view(),
          name="password-reset-request"
     ),
 
-    path("password-reset/confirm/",
+    path(
+        "password-reset/resend/",
+        ResendPasswordResetView.as_view(),
+        name="password-reset-resend"
+    ),
+
+    path(
+        "password-reset/confirm/",
          PasswordResetConfirmView.as_view(),
          name="password-reset-confirm"
     ),
 
-    path("password-change/request/",
+    path(
+        "password-change/request/",
          PasswordChangeRequestView.as_view(),
          name="password-change-request"
     ),
 
-    path("password-change/confirm/",
+    path(
+        "password-change/resend/",
+        ResendPasswordChangeView.as_view(),
+        name="password-change-resent"
+    ),
+
+    path(
+        "password-change/confirm/",
          PasswordChangeConfirmView.as_view(),
          name="password-change-confirm"
     ),
