@@ -19,7 +19,7 @@ User = get_user_model()
 class OTPService:
     OTP_EXPIRY_MINUTES = 10
     RESEND_COOLDOWN_SECONDS = 60
-    MAX_DAILY_OTP = 5
+    MAX_DAILY_OTP = 10
 
     @staticmethod
     def generate_code():
