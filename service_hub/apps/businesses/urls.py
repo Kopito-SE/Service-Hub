@@ -1,5 +1,5 @@
 from django.urls import path
-from apps.businesses.public_views import (
+from apps.businesses.views import (
    PublicBusinessListView,
    PublicBusinessDetailView,
 )

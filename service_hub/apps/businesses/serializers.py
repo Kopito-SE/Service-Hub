@@ -37,7 +37,7 @@ class PublicBusinessDetailSerializer(serializers.ModelSerializer):
             "phone_number",
             "email",
             "address",
-            "staff_members",
+            "staff_member",
             "created_at",
             "updated_at"
         )

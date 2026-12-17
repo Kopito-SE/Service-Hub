@@ -1,11 +1,10 @@
-from re import search
-
 from django.db.models import Q
 from rest_framework import generics
 from rest_framework.permissions import AllowAny
 
 from rest_framework.pagination import PageNumberPagination
-from apps.business.models import(
+from apps.businesses.models import Business
+from apps.businesses.serializers import(
    PublicBusinessListSerializer,
    PublicBusinessDetailSerializer
 )
@@ -34,6 +33,9 @@ class PublicBusinessListView(generics.ListAPIView):
         search = self.request.query_params.get("search")
 
         if category:
+            queryset = queryset.filter(category=category)
+
+        if search:
             queryset = queryset.filter(
                 Q(name__icontains=search)
                 | Q(description__icontains=search)

@@ -1,6 +1,8 @@
 import logging
+from datetime import timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -32,6 +34,23 @@ logger = logging.getLogger(__name__)
 
 
 class MpesaPaymentService:
+
+    @staticmethod
+    def _pending_retry_window():
+        """
+        Return the age after which a pending STK attempt may be superseded
+        by a fresh manual initiation.
+
+        This is intentionally configurable through Django settings and defaults
+        to 10 minutes. A fresh pending attempt is still protected from duplicate
+        STK requests during this window.
+        """
+        try:
+            minutes = int(getattr(settings, "MPESA_PENDING_RETRY_MINUTES", 10))
+        except (TypeError, ValueError):
+            minutes = 10
+
+        return timedelta(minutes=max(1, minutes))
 
     @staticmethod
     def _normalize_phone(phone_number):
@@ -69,8 +88,27 @@ class MpesaPaymentService:
                 .order_by("-created_at")
                 .first()
             )
+
             if existing is not None:
-                return existing, False
+                age = timezone.now() - existing.created_at
+                retry_window = MpesaPaymentService._pending_retry_window()
+
+                if age < retry_window:
+                    # A recent attempt is still considered active. Reuse it so
+                    # repeated button clicks cannot create duplicate STK pushes.
+                    return existing, False
+
+                # The previous attempt has been pending beyond the retry window.
+                # Do not return it as the current attempt; create a fresh Payment
+                # record below. The old record remains pending because a very late
+                # provider callback must still be allowed to reconcile it safely.
+                existing.provider_result_description = (
+                    "Previous STK attempt exceeded the retry window; "
+                    "a new payment attempt was created."
+                )
+                existing.save(
+                    update_fields=["provider_result_description", "updated_at"]
+                )
 
             # Keep the existing PaymentService validation and authorization logic.
             payment = PaymentService.create_payment(

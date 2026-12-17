@@ -242,6 +242,56 @@ class MpesaPaymentLifecycleTests(TestCase):
         self.assertIn(payment.checkout_request_id, (None, ""))
 
     @patch(
+        "apps.payments.providers.registry.payment_provider_registry.get_provider"
+    )
+    @patch("apps.payments.services.mpesa_service.timezone.now")
+    def test_stale_pending_without_checkout_id_allows_fresh_stk_attempt(
+        self, mock_now, mock_get_provider
+    ):
+        first_provider = self.create_mock_provider(
+            checkout_id="checkout_stale_123",
+            merchant_id="merchant_stale_123",
+        )
+        second_provider = self.create_mock_provider(
+            checkout_id="checkout_fresh_123",
+            merchant_id="merchant_fresh_123",
+        )
+        mock_get_provider.side_effect = [first_provider, second_provider]
+
+        first_now = timezone.now()
+        mock_now.return_value = first_now
+
+        first = MpesaPaymentService.initiate_payment(
+            booking_id=self.booking.pk,
+            amount=Decimal("100.00"),
+            phone_number="254712345678",
+            recorded_by=self.owner,
+        )
+
+        # Simulate an older locally-created pending attempt that never received
+        # a CheckoutRequestID (e.g. request outcome was unknown).
+        first.checkout_request_id = None
+        first.updated_at = first.created_at
+        first.save(update_fields=["checkout_request_id", "updated_at"])
+
+        mock_now.return_value = first_now + timedelta(minutes=11)
+
+        second = MpesaPaymentService.initiate_payment(
+            booking_id=self.booking.pk,
+            amount=Decimal("100.00"),
+            phone_number="254712345678",
+            recorded_by=self.owner,
+        )
+
+        self.assertNotEqual(second.pk, first.pk)
+        first.refresh_from_db()
+        self.assertEqual(first.status, Payment.Status.PENDING)
+        self.assertEqual(second.status, Payment.Status.PENDING)
+        self.assertEqual(second.checkout_request_id, "checkout_fresh_123")
+        first_provider.initiate.assert_called_once()
+        second_provider.initiate.assert_called_once()
+
+    @patch(
         "apps.payments.providers.mpesa.MpesaClient.query_stk_push"
     )
     @patch(
