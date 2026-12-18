@@ -9,9 +9,8 @@ from rest_framework.exceptions import ValidationError
 from apps.authentication.models import EmailVerificationOTP
 from apps.authentication.services.otp_service import OTPService
 
-from rest_framework_simplejwt.token_blacklist.models import (
-    BlacklistedToken,
-    OutstandingToken
+from apps.authentication.services.token_service import (
+    revoke_all_refresh_tokens
 )
 
 User = get_user_model()
@@ -85,19 +84,9 @@ class PasswordChangeService:
                     user.set_password(new_password)
                     user.save(update_fields=["password"])
 
-                    # Revoke outstanding refresh tokens
-
-                    outstanding = OutstandingToken.objects.filter(user=user)
-                    blacklisted_ids = set(
-                        BlacklistedToken.objects.filter(token__in=outstanding)
-                        .values_list("token_id", flat=True)
-                    )
-
-                    new_blacklist = [
-                        BlacklistedToken(token=token)
-                        for token in outstanding
-                        if token.id not in blacklisted_ids
-                    ]
+                    # Revoke outstanding refresh tokens. (The list of tokens
+                    # to revoke used to be built here but never saved.)
+                    revoke_all_refresh_tokens(user)
 
         if error:
             raise ValidationError(error)

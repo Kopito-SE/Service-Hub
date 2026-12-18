@@ -15,7 +15,7 @@ __all__ = [
     "EventsInterface",
     "EventsInterfaceError",
     "BookingCreated",
-    "BookingConfirmed"
+    "BookingConfirmed",
     "BookingCancelled",
     "PaymentSucceeded",
     "PaymentFailed"

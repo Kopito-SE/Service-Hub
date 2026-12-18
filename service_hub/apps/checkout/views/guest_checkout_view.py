@@ -1,6 +1,7 @@
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework import status
 
 from apps.checkout.serializers import GuestCheckoutSerializer
@@ -9,6 +10,9 @@ from apps.checkout.serializers import GuestCheckoutSerializer
 class GuestCheckoutCreateAPIView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
+    # Anonymous callers reserve slots here, so limit how fast they can.
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "guest_checkout"
 
     def post(self, request):
         serializer = GuestCheckoutSerializer(data=request.data)

@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 
 
 from dotenv import load_dotenv
@@ -26,23 +27,42 @@ def env_list(name, default=""):
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
+# SECURITY WARNING: don't run with debug turned on in production!
+# Set DEBUG=false in the environment for any deployed instance.
+DEBUG = env_bool("DEBUG", True)
+
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv("SECRET_KEY")
+if not SECRET_KEY:
+    if DEBUG:
+        # Local development convenience only. Never used when DEBUG is off.
+        SECRET_KEY = "insecure-development-key-change-me"
+    else:
+        raise ImproperlyConfigured(
+            "SECRET_KEY must be set in the environment when DEBUG is off."
+        )
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
-
+# Extra origins/hosts can be added from the environment (comma separated)
+# without editing this file, e.g. CORS_EXTRA_ORIGINS=https://app.example.com
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
-]
+] + env_list("CORS_EXTRA_ORIGINS")
+
+# django-cors-headers does not allow custom request headers by default, so a
+# browser on another origin could not send the guest checkout token.
+from corsheaders.defaults import default_headers  # noqa: E402
+
+CORS_ALLOW_HEADERS = (*default_headers, "x-guest-checkout-token")
 
 ALLOWED_HOSTS = [
     'localhost',
     '127.0.0.1',
     '0.0.0.0',
     'trade-hacked-gaffe.ngrok-free.dev'
-]
+] + env_list("ALLOWED_HOSTS_EXTRA")
+
+CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
 
 
 # Application definition
@@ -77,6 +97,9 @@ MY_INSTALLED_APPS = [
 INSTALLED_APPS = SYSTEM_APPS + MY_INSTALLED_APPS
 
 MIDDLEWARE = [
+    # CorsMiddleware must run before any middleware that can generate
+    # responses (such as CommonMiddleware), or CORS headers go missing.
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -84,8 +107,6 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'corsheaders.middleware.CorsMiddleware',
-    'django.middleware.common.CommonMiddleware'
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -133,7 +154,10 @@ elif os.getenv("POSTGRES_DB"):
         }
     }
 else:
-    print("DB not configured")
+    raise ImproperlyConfigured(
+        "No database configured. Set DATABASE_URL, or POSTGRES_DB (plus "
+        "POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST, POSTGRES_PORT)."
+    )
 
 # MPESA Credentials
 MPESA_ENVIRONMENT = os.getenv("MPESA_ENVIRONMENT", "sandbox")
@@ -147,6 +171,16 @@ MPESA_BASE_URLS = {
     "sandbox": "https://sandbox.safaricom.co.ke",
     "production": "https://api.safaricom.co.ke",
 }
+
+# Optional shared secret. Add it to the callback URL registered with Daraja
+# as ?token=<value>; callbacks without it are rejected with 403.
+MPESA_CALLBACK_TOKEN = os.getenv("MPESA_CALLBACK_TOKEN", "")
+
+if MPESA_ENVIRONMENT not in MPESA_BASE_URLS:
+    raise ImproperlyConfigured(
+        f"MPESA_ENVIRONMENT must be one of {sorted(MPESA_BASE_URLS)}, "
+        f"got {MPESA_ENVIRONMENT!r}."
+    )
 
 MPESA_BASE_URL = MPESA_BASE_URLS[MPESA_ENVIRONMENT]
 
@@ -175,7 +209,10 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+# Working hours are entered and compared as business-local wall-clock times,
+# so this must be the business timezone, not UTC. Datetimes are still stored
+# in UTC (USE_TZ = True).
+TIME_ZONE = os.getenv("TIME_ZONE", "Africa/Nairobi")
 
 USE_I18N = True
 
@@ -193,8 +230,8 @@ STATIC_URL = 'static/'
 
 # Celery Configuration
 
-CELERY_BROKER_URL = "redis://redis:6379/0"
-CELERY_RESULT_BACKEND = "redis://redis:6379/1"
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", "redis://redis:6379/0")
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", "redis://redis:6379/1")
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
@@ -205,6 +242,11 @@ CELERY_BEAT_SCHEDULE = {
     "process-outbox-every-10-seconds": {
         "task": "apps.events.process_outbox",
         "schedule": 10.0,
+    },
+    # Releases slots held by checkouts that were never paid.
+    "expire-stale-checkouts": {
+        "task": "apps.checkout.expire_stale_checkouts",
+        "schedule": 60.0,
     },
     "process-pending-emails": {
         "task": "notifications.process_pending_emails",
@@ -232,26 +274,32 @@ EMAIL_HOST = os.getenv("EMAIL_HOST", "")
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
-EMAIL_USE_TLS = True
-EMAIL_USE_SSL = False
+# EMAIL_USE_TLS used to be hard-coded to True, ignoring the .env value, which
+# breaks providers that use implicit SSL on port 465.
+EMAIL_USE_SSL = env_bool("EMAIL_USE_SSL", False)
+EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", not EMAIL_USE_SSL)
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "")
 EMAIL_TIMEOUT = 30
 
-# Validate email settings are properly configured
-email_settings = {
-    'EMAIL_HOST': EMAIL_HOST,
-    'EMAIL_PORT': EMAIL_PORT,
-    'EMAIL_HOST_USER': EMAIL_HOST_USER,
-    'EMAIL_HOST_PASSWORD': EMAIL_HOST_PASSWORD,
-    'DEFAULT_FROM_EMAIL': DEFAULT_FROM_EMAIL,
-}
+# Validate SMTP settings, but only when SMTP is actually the backend, so
+# development with the console backend (and migrations/tests) still starts.
+if EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend":
+    email_settings = {
+        'EMAIL_HOST': EMAIL_HOST,
+        'EMAIL_PORT': EMAIL_PORT,
+        'EMAIL_HOST_USER': EMAIL_HOST_USER,
+        'EMAIL_HOST_PASSWORD': EMAIL_HOST_PASSWORD,
+        'DEFAULT_FROM_EMAIL': DEFAULT_FROM_EMAIL,
+    }
 
-for setting_name, setting_value in email_settings.items():
-    if not setting_value:
-        raise ValueError(
-            f"Email setting '{setting_name}' is not configured. "
-            f"Please set it in your .env file."
-        )
+    for setting_name, setting_value in email_settings.items():
+        if not setting_value:
+            raise ImproperlyConfigured(
+                f"Email setting '{setting_name}' is not configured. "
+                f"Please set it in your .env file, or set EMAIL_BACKEND to "
+                f"django.core.mail.backends.console.EmailBackend for local "
+                f"development."
+            )
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=15),
@@ -264,4 +312,16 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    # Deny by default: DRF's own default is AllowAny, so any view that forgot
+    # permission_classes would have been public. Public views opt in.
+    'DEFAULT_PERMISSION_CLASSES': (
+        'rest_framework.permissions.IsAuthenticated',
+    ),
+    # Only views that set throttle_scope are throttled (ScopedRateThrottle).
+    'DEFAULT_THROTTLE_RATES': {
+        'guest_checkout': os.getenv("THROTTLE_GUEST_CHECKOUT", "60/hour"),
+        'checkout_pay': os.getenv("THROTTLE_CHECKOUT_PAY", "120/hour"),
+        'auth_otp': os.getenv("THROTTLE_AUTH_OTP", "60/hour"),
+        'auth_login': os.getenv("THROTTLE_AUTH_LOGIN", "30/minute"),
+    },
 }

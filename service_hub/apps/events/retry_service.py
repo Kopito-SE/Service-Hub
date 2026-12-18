@@ -43,7 +43,7 @@ def retry_dead_delivery(delivery_id, requested_by, reason):
 
     delivery.last_error = ""
     delivery.processing_started_at = None
-    delivery.process_token = None
+    delivery.processing_token = None
     delivery.processed_at = None
 
     # Allow a new alert if this delivery eventually becomes dead

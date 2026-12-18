@@ -61,7 +61,7 @@ class MpesaPaymentService:
 
     @staticmethod
     def _get_or_create_pending_payment(
-        *, booking_id, amount, phone_number, recorded_by
+        *, booking_id, amount, phone_number, recorded_by, allow_guest=False
     ):
         """
         Atomically prevent two active M-Pesa attempts for the same booking.
@@ -117,6 +117,7 @@ class MpesaPaymentService:
                 method=Payment.Method.MPESA,
                 recorded_by=recorded_by,
                 allow_customer=True,
+                allow_guest=allow_guest,
             )
 
             payment.phone_number = normalized_phone
@@ -201,13 +202,16 @@ class MpesaPaymentService:
         return "pending"
 
     @staticmethod
-    def initiate_payment(*, booking_id, amount, phone_number, recorded_by):
+    def initiate_payment(
+        *, booking_id, amount, phone_number, recorded_by, allow_guest=False
+    ):
         normalized_phone = MpesaPaymentService._normalize_phone(phone_number)
         payment, created = MpesaPaymentService._get_or_create_pending_payment(
             booking_id=booking_id,
             amount=amount,
             phone_number=normalized_phone,
             recorded_by=recorded_by,
+            allow_guest=allow_guest,
         )
 
         if not created:
@@ -223,6 +227,7 @@ class MpesaPaymentService:
                 amount=amount,
                 phone_number=normalized_phone,
                 recorded_by=recorded_by,
+                allow_guest=allow_guest,
             )
 
         provider = payment_provider_registry.get_provider("daraja")
@@ -271,6 +276,15 @@ class MpesaPaymentService:
         return payment
 
     @staticmethod
+    def _callback_items(stk_callback):
+        metadata = (stk_callback.get("CallbackMetadata") or {}).get("Item", [])
+        return {
+            item.get("Name"): item.get("Value")
+            for item in metadata
+            if isinstance(item, dict) and item.get("Name")
+        }
+
+    @staticmethod
     def process_callback(callback_data):
         stk_callback = callback_data.get("Body", {}).get("stkCallback", {})
         checkout_id = stk_callback.get("CheckoutRequestID")
@@ -307,6 +321,34 @@ class MpesaPaymentService:
             payment = Payment.objects.select_for_update().get(pk=initial_payment.pk)
 
             if payment.status != Payment.Status.PENDING:
+                if (
+                    payment.status == Payment.Status.FAILED
+                    and str(result_code) == "0"
+                ):
+                    # Safaricom reports money was taken for an attempt we had
+                    # already closed as failed (for example after a status
+                    # query). Never reopen it automatically: flag it for a
+                    # human to reconcile or refund.
+                    items = MpesaPaymentService._callback_items(stk_callback)
+                    logger.error(
+                        "Late successful M-Pesa callback for failed payment %s "
+                        "(receipt %s). Manual reconciliation required.",
+                        payment.pk,
+                        items.get("MpesaReceiptNumber"),
+                    )
+                    payment.callback_received_at = timezone.now()
+                    payment.provider_result_description = (
+                        "Late successful callback received after this payment "
+                        "was marked failed (receipt "
+                        f"{items.get('MpesaReceiptNumber') or 'unknown'}); "
+                        "manual reconciliation required."
+                    )
+                    payment.save(update_fields=[
+                        "callback_received_at",
+                        "provider_result_description",
+                        "updated_at",
+                    ])
+                    return False
                 return True
 
             if (

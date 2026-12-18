@@ -3,6 +3,7 @@ from rest_framework import status
 
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 
 from rest_framework.views import APIView
 
@@ -15,6 +16,8 @@ class ResendOTPView(APIView):
     otp_purpose = None
     permission_classes = [AllowAny]
     authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "auth_otp"
 
     def post(self, request):
         email = request.data.get("email")

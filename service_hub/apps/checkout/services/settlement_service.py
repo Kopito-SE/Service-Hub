@@ -12,6 +12,7 @@ from apps.checkout.models import Checkout
 from apps.payments.interfaces.payment_interface import (
     PaymentInterfaceError,
     get_payment_summary_for_checkout,
+    is_booking_fully_paid,
 )
 
 
@@ -19,10 +20,14 @@ class SettlementService:
 
     @staticmethod
     @transaction.atomic
-    def refresh_checkout_status(*, checkout_id, user):
+    def refresh_checkout_status(*, checkout_id, user=None):
         """
         Recalculate Checkout settlement using Payments as the
         source of truth for successful payments and reversals.
+
+        ``user`` is accepted for compatibility with event-driven callers but
+        is not needed: settlement is a trusted internal operation and the
+        Payments summary it uses performs no per-user authorization.
         """
 
         try:
@@ -48,29 +53,32 @@ class SettlementService:
         if checkout.status == Checkout.Status.COMPLETED:
             return checkout
 
-        # Expire the Checkout when its fixed deadline has passed.
+        # Expire the Checkout when its fixed deadline has passed, unless the
+        # booking was paid in full. A payment can land just before the
+        # deadline and have its event processed just after it; the customer
+        # has paid, so settle instead of cancelling their booking.
         if timezone.now() >= checkout.expires_at:
-            try:
-                expire_pending_booking(
-                    booking_id=checkout.booking_id
+            if not is_booking_fully_paid(booking_id=checkout.booking_id):
+                try:
+                    expire_pending_booking(
+                        booking_id=checkout.booking_id
+                    )
+
+                except BookingInterfaceError as exc:
+                    raise ValidationError(
+                        "Unable to expire the pending booking"
+                    ) from exc
+
+                checkout.status = Checkout.Status.EXPIRED
+                checkout.save(
+                    update_fields=["status", "updated_at"]
                 )
 
-            except BookingInterfaceError as exc:
-                raise ValidationError(
-                    "Unable to expire the pending booking"
-                ) from exc
-
-            checkout.status = Checkout.Status.EXPIRED
-            checkout.save(
-                update_fields=["status", "updated_at"]
-            )
-
-            return checkout
+                return checkout
 
         try:
             summary = get_payment_summary_for_checkout(
                 booking_id=checkout.booking_id,
-                user=user,
             )
         except PaymentInterfaceError as exc:
             raise ValidationError(
@@ -108,7 +116,7 @@ class SettlementService:
 
             except BookingInterfaceError as exc:
                 raise ValidationError(
-                    "Payment is settled, but the booking"
+                    "Payment is settled, but the booking "
                     "could not be confirmed"
                 ) from exc
 

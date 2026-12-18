@@ -12,8 +12,9 @@ from apps.events.event_factory import reconstruct_event
 from apps.events.models import EventDelivery, EventOutbox
 from apps.checkout.interfaces.checkout_interface import (
     refresh_checkout_status_from_event,
-    CheckoutInterfaceError,
+    CheckoutNotFoundError,
 )
+from apps.events.events import PaymentSucceeded
 from apps.events.dead_letter import (
     notify_dead_delivery,
     mark_delivery_alerted
@@ -80,6 +81,40 @@ def _resolve_user_from_event(event):
     raise ValueError(
         "PaymentSucceeded event must contain customer_id or guest_customer_id."
     )
+
+def _settle_checkout_for_event(event, delivery_id):
+    """
+    Refresh checkout settlement after a successful payment.
+
+    Failures are deliberately NOT swallowed: they fail this delivery so it is
+    retried with backoff and, after the last attempt, dead-lettered with an
+    administrator alert. Swallowing them would leave a paid booking pending
+    forever with nobody told. The notification handlers are idempotent per
+    delivery, so retrying the delivery cannot duplicate notifications.
+    """
+    try:
+        user = _resolve_user_from_event(event)
+    except ValueError:
+        # Retrying cannot fix an event that names no resolvable customer.
+        logger.exception(
+            "Cannot resolve the customer for settlement (delivery %s).",
+            delivery_id,
+        )
+        return
+
+    try:
+        refresh_checkout_status_from_event(
+            booking_id=event.booking_id,
+            user=user,
+        )
+    except CheckoutNotFoundError:
+        logger.info(
+            "Booking %s has no checkout session; nothing to settle "
+            "(delivery %s).",
+            event.booking_id,
+            delivery_id,
+        )
+
 
 # Processor configuration
 RECOVERY_TIMEOUT = timedelta(minutes=5)
@@ -300,35 +335,11 @@ def process_delivery(delivery_id, claim_token):
             claim_token=claim_token,
         )
 
-        # Event-driven settlement: use the Checkout public interface
-        # to refresh checkout status after a successful payment.
-        # This depends on the interface, not on SettlementService directly.
-        try:
-            # Resolve the user from the event payload.
-            # PaymentSucceeded has customer_id or guest_customer_id.
-            user = _resolve_user_from_event(event)
-
-            refresh_checkout_status_from_event(
-                booking_id=event.booking_id,
-                user=user,
-            )
-        except CheckoutInterfaceError as exc:
-            # Settlement interface errors are logged but do not fail the
-            # overall delivery — the payment-success notification has already
-            # been sent, and settlement is best-effort idempotent.
-            logger.warning(
-                "Checkout settlement interface error for delivery %s: %s",
-                delivery_id,
-                exc,
-            )
-        except Exception as exc:
-            # Unexpected errors are logged; settlement failure does not
-            # prevent the delivery from being marked successful.
-            logger.exception(
-                "Unexpected checkout settlement error for delivery %s: %s",
-                delivery_id,
-                exc,
-            )
+        # Event-driven settlement: only a successful payment can settle a
+        # checkout. Goes through the Checkout public interface, not the
+        # SettlementService directly.
+        if isinstance(event, PaymentSucceeded):
+            _settle_checkout_for_event(event, delivery_id)
 
     except Exception as exc:
         logger.exception(
@@ -362,7 +373,7 @@ def process_delivery(delivery_id, claim_token):
 
         if updated == 0:
             logger.warning(
-                "Fencing detected: Delivery % failed, but the lease was already reclaimed. "
+                "Fencing detected: Delivery %s failed, but the lease was already reclaimed. "
                 "Failure State discarded.",
                 delivery_id
             )
@@ -382,7 +393,7 @@ def process_delivery(delivery_id, claim_token):
         )
         if updated == 0:
             logger.warning(
-                "Fencing detected:; Delivery %s succeeded, but the lease was already reclaimed. "
+                "Fencing detected: Delivery %s succeeded, but the lease was already reclaimed. "
                 "Success state discarded.",
                 delivery_id
             )

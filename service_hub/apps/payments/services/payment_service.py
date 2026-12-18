@@ -43,7 +43,7 @@ class PaymentService:
 
     @staticmethod
     def _check_business_owner(*, booking, user):
-        if booking.business_owner_id != user.pk:
+        if user is None or booking.business_owner_id != user.pk:
             raise ValidationError({
                 "booking": (
                     "You are not authorized to manage payments for this booking"
@@ -61,11 +61,29 @@ class PaymentService:
         transaction_reference="",
         currency="KES",
         allow_customer=False,
+        allow_guest=False,
     ):
+        """
+        Create a pending payment attempt.
+
+        ``allow_guest`` is for trusted internal callers only (Checkout).
+        A guest has no User account, so the caller must already have
+        verified the guest's checkout access token. In that case
+        ``recorded_by`` must be None and the booking must be a guest booking.
+        """
         booking = PaymentService._get_locked_booking(booking_id)
 
-        if not (
+        if allow_guest:
+            if recorded_by is not None or booking.guest_customer_id is None:
+                raise ValidationError({
+                    "booking": (
+                        "Guest payments can only be created for guest bookings."
+                    )
+                })
+
+        elif not (
             allow_customer
+            and recorded_by is not None
             and booking.customer_id == recorded_by.pk
         ):
             PaymentService._check_business_owner(

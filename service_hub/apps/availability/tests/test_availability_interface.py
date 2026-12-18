@@ -38,17 +38,21 @@ class AvailabilityInterfaceTests(TestCase):
         self.start_time = timezone.now() + timedelta(days=5)
         self.end_time = self.start_time + timedelta(hours=1)
 
-        weekday = self.start_time.weekday()
+        # Working hours are business-local wall-clock times, and the service
+        # compares them in the current Django timezone, so build the fixture
+        # in that timezone too (it is not UTC when TIME_ZONE is Africa/Nairobi).
+        local_start = timezone.localtime(self.start_time)
+        weekday = local_start.weekday()
 
         StaffWorkingHours.objects.create(
             staff_member=self.staff,
             weekday=weekday,
-            opening_time=self.start_time.time().replace(
+            opening_time=local_start.time().replace(
                 second=0,
                 microsecond=0,
             ),
             closing_time=(
-                self.start_time + timedelta(hours=2)
+                local_start + timedelta(hours=2)
             ).time().replace(second=0, microsecond=0),
         )
 

@@ -1,6 +1,7 @@
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.checkout.serializers import CheckoutPaymentSerializer
@@ -10,6 +11,8 @@ from apps.checkout.services.checkout_payment_service import (
 
 class CheckoutPaymentView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "checkout_pay"
 
     def post(self, request, checkout_id):
         serializer = CheckoutPaymentSerializer(

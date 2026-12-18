@@ -24,7 +24,6 @@ __all__ = [
     "LogoutView",
     "RegistrationView",
     "EmailVerificationView",
-    "ResendVerificationView",
     "RefreshView",
     "LoginView",
     "PasswordResetRequestView",

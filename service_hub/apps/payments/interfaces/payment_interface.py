@@ -9,11 +9,36 @@ from apps.bookings.interfaces import (
 )
 
 from apps.payments.models import Payment
+from apps.payments.providers.mpesa import MpesaError, MpesaOutcomeUnknownError
 from apps.payments.services.payment_service import PaymentService
 from apps.payments.services.mpesa_service import MpesaPaymentService
 
 class PaymentInterfaceError(Exception):
-    """Raised when a payment operation fails through the public interface."""
+    """Raised when a payment operation fails through the public interface.
+
+    ``outcome_unknown`` is True when a provider request may have been sent
+    but its result is not known, so callers can tell the customer to check
+    their phone instead of reporting a plain failure.
+    """
+
+    def __init__(self, message="", *, outcome_unknown=False):
+        super().__init__(message)
+        self.outcome_unknown = outcome_unknown
+
+
+def _flatten_detail(detail):
+    """Turn a DRF ValidationError detail (dict/list/str) into plain text."""
+    if isinstance(detail, dict):
+        parts = [_flatten_detail(value) for value in detail.values()]
+    elif isinstance(detail, (list, tuple)):
+        parts = [_flatten_detail(value) for value in detail]
+    else:
+        return str(detail)
+    return " ".join(part for part in parts if part)
+
+
+def _validation_message(exc):
+    return _flatten_detail(getattr(exc, "detail", exc)) or "Payment failed."
 
 @dataclass(frozen=True)
 class PaymentDTO:
@@ -58,7 +83,7 @@ def initiate_payment(
             allow_customer=True
         )
     except ValidationError as exc:
-        raise PaymentInterfaceError(str(exc)) from exc
+        raise PaymentInterfaceError(_validation_message(exc)) from exc
 
     return _to_payment_dto(payment)
 
@@ -67,19 +92,32 @@ def initiate_mpesa_payment(
         booking_id,
         amount,
         phone_number,
-        recorded_by
+        recorded_by,
+        allow_guest=False
 ):
     """
     Initiate an M-Pesa STK Push Payment attempt.
+
+    ``allow_guest`` is set only by Checkout after it has verified a guest's
+    access token; ``recorded_by`` is then None.
     """
     try:
         payment = MpesaPaymentService.initiate_payment(
             booking_id=booking_id,
             amount=amount,
             phone_number=phone_number,
-            recorded_by=recorded_by
+            recorded_by=recorded_by,
+            allow_guest=allow_guest
         )
     except ValidationError as exc:
+        raise PaymentInterfaceError(_validation_message(exc)) from exc
+    except MpesaOutcomeUnknownError as exc:
+        raise PaymentInterfaceError(
+            str(exc), outcome_unknown=True
+        ) from exc
+    except MpesaError as exc:
+        # Daraja rejected the request, or it is misconfigured. Surface a
+        # clean error instead of letting it become an HTTP 500.
         raise PaymentInterfaceError(str(exc)) from exc
 
     return _to_payment_dto(payment)
@@ -144,3 +182,39 @@ def get_payment_summary_for_checkout(*, booking_id):
         net_paid=summary["net_paid"],
         outstanding_balance=summary["outstanding_balance"]
     )
+
+
+def is_booking_fully_paid(*, booking_id):
+    """
+    True when successful payments (net of reversals) cover the booking price.
+
+    Used by Checkout to decide whether a payment that landed just before the
+    checkout deadline should still confirm the booking. A missing booking is
+    reported as not paid rather than raising.
+    """
+    try:
+        summary = (
+            PaymentService
+            .get_booking_payment_summary_for_internal_settlement(
+                booking_id=booking_id
+            )
+        )
+    except ValidationError:
+        return False
+
+    return (
+        summary["booking_price"] > 0
+        and summary["outstanding_balance"] <= Decimal("0.00")
+    )
+
+
+def has_recent_pending_payment(*, booking_id, since):
+    """
+    True when a payment for the booking was created at or after ``since`` and
+    has not yet reached a final state (an STK prompt may still be in flight).
+    """
+    return Payment.objects.filter(
+        booking_id=booking_id,
+        status=Payment.Status.PENDING,
+        created_at__gte=since,
+    ).exists()

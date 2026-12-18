@@ -7,6 +7,9 @@ from django.db import transaction
 from rest_framework.exceptions import ValidationError
 from apps.authentication.models import EmailVerificationOTP
 from apps.authentication.services.otp_service import OTPService
+from apps.authentication.services.token_service import (
+    revoke_all_refresh_tokens
+)
 
 User = get_user_model()
 
@@ -78,3 +81,6 @@ class PasswordResetService:
 
             user.set_password(new_password)
             user.save(update_fields=["password"])
+
+            # A reset usually means the old password may be compromised.
+            revoke_all_refresh_tokens(user)

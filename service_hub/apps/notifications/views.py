@@ -14,9 +14,13 @@ class NotificationViewSet(ReadOnlyModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        # Users can only retrieve their own notifications.
+        # Users can only retrieve their own notifications. Only the in-app
+        # channel is listed: every email notification has an in-app twin,
+        # and email copies are never "read", so listing them duplicated each
+        # notification and left the unread count stuck.
         return Notification.objects.filter(
-            recipient=self.request.user
+            recipient=self.request.user,
+            channel=Notification.Channel.IN_APP,
         )
 
     @action(detail=True, methods=["post"], url_path="read")

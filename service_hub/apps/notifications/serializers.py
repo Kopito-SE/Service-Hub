@@ -11,6 +11,7 @@ class NotificationSerializer(serializers.ModelSerializer):
             "channel",
             "event_type",
             "subject",
+            "message",
             "status",
             "sent_at",
             "read_at",

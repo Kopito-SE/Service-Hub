@@ -15,7 +15,7 @@ from apps.payments.interfaces.payment_interface import (
 
 @dataclass(frozen=True)
 class CheckoutPaymentDTO:
-    checkout_id: int
+    checkout_id: object  # UUID
     booking_id: int
     payment: object
 
@@ -109,8 +109,15 @@ class CheckoutPaymentService:
             )
 
         except PaymentInterfaceError as exc:
+            if getattr(exc, "outcome_unknown", False):
+                raise ValidationError(
+                    "We couldn't confirm that the M-Pesa request reached "
+                    "Safaricom. If a prompt appears on your phone, approve "
+                    "it. Otherwise wait a minute and try again."
+                ) from exc
+
             raise ValidationError(
-                "Unable to Initiate M-Pesa payment."
+                str(exc) or "Unable to initiate M-Pesa payment."
             ) from exc
 
         return CheckoutPaymentDTO(

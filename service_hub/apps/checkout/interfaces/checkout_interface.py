@@ -13,6 +13,10 @@ class CheckoutInterfaceError(Exception):
     """Raised when a checkout operation cannot be performed through the public interface."""
 
 
+class CheckoutNotFoundError(CheckoutInterfaceError):
+    """The booking has no checkout session (for example a manually recorded payment)."""
+
+
 @dataclass(frozen=True)
 class CheckoutSummaryDTO:
     checkout_id: str
@@ -23,7 +27,7 @@ class CheckoutSummaryDTO:
     outstanding_balance: Decimal
 
 
-def refresh_checkout_status_from_event(*, booking_id, user):
+def refresh_checkout_status_from_event(*, booking_id, user=None):
     """Refresh checkout settlement status from a payment event.
 
     Part of the Checkout public interface. Event-driven settlement should
@@ -41,8 +45,9 @@ def refresh_checkout_status_from_event(*, booking_id, user):
         CheckoutSummaryDTO with the updated settlement state.
 
     Raises:
-        CheckoutInterfaceError: If the checkout cannot be found or settlement
-            fails.
+        CheckoutNotFoundError: If the booking has no checkout (a subclass of
+            CheckoutInterfaceError).
+        CheckoutInterfaceError: If settlement fails.
         ValidationError: If the payment summary cannot be retrieved or
             validation fails.
     """
@@ -53,7 +58,7 @@ def refresh_checkout_status_from_event(*, booking_id, user):
                 .get(booking_id=booking_id)
             )
         except Checkout.DoesNotExist:
-            raise CheckoutInterfaceError(
+            raise CheckoutNotFoundError(
                 f"Checkout for booking #{booking_id} does not exist."
             )
 
