@@ -15,6 +15,8 @@ from apps.events.interfaces import(
     PaymentFailed,
     PaymentSucceeded
 )
+from sqlalchemy.testing import against
+
 from ..models import Payment
 from apps.payments.providers.mpesa import (
     MpesaClient,
@@ -29,6 +31,7 @@ from apps.payments.providers.base import PaymentInitiationRequest
 from apps.payments.providers.registry import payment_provider_registry
 
 from apps.payments.utils.phone import normalize_phone_number
+from rest_framework.exceptions import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +77,23 @@ class MpesaPaymentService:
 
         with transaction.atomic():
             booking = PaymentService._get_locked_booking(booking_id)
+
+            # Prevent a second M-Pesa payment channel from being
+            # active against the same booking
+            pending_paybill = Payment.objects.filter(
+                booking_id=booking.id,
+                method=Payment.Method.MPESA,
+                mpesa_channel=Payment.MpesaChannel.PAYBILL,
+                status=Payment.Status.PENDING
+            ).exists()
+
+            if pending_paybill:
+                raise ValidationError({
+                    "payment": (
+                        "A PayBill payment is already pending "
+                        "for this booking."
+                    )
+                })
 
             # Reuse one active STK attempt for a booking regardless of which
             # authorized actor initiated it. This prevents two concurrent users
