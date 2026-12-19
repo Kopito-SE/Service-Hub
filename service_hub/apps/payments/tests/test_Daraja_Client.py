@@ -12,6 +12,9 @@ from config.settings import MPESA_BASE_URL, MPESA_CONSUMER_KEY
     MPESA_SHORTCODE="174379",
     MPESA_PASSKEY="test-passkey",
     MPESA_CALLBACK_URL="https://example.ngrok-free.app/api/payments/payment/callback/",
+    MPESA_C2B_VALIDATION_URL="https://example.ngrok-free.app/api/payments/paybill/validation/?token=test-token",
+    MPESA_C2B_CONFIRMATION_URL="https://example.ngrok-free.app/api/payments/paybill/confirmation/?token=test-token",
+    MPESA_C2B_RESPONSE_TYPE="Cancelled",
 )
 
 class MpesaClientTest(TestCase):
@@ -133,3 +136,50 @@ class MpesaClientTest(TestCase):
         self.assertEqual(MpesaClient.get_access_token(), "cached-token")
         self.assertEqual(MpesaClient.get_access_token(), "cached-token")
         mock_get.assert_called_once()
+
+    @patch("apps.payments.providers.mpesa.requests.post")
+    @patch("apps.payments.providers.mpesa.requests.get")
+    def test_registers_c2b_urls(self, mock_get, mock_post):
+        token_response = Mock()
+        token_response.json.return_value = {
+            "access_token": "fake-access-token",
+            "expires_in": "3599",
+        }
+        token_response.raise_for_status.return_value = None
+        mock_get.return_value = token_response
+
+        registration_response = Mock()
+        registration_response.status_code = 200
+        registration_response.ok = True
+        registration_response.json.return_value = {
+            "ResponseCode": "0",
+            "ResponseDescription": "Success",
+            "OriginatorCoversationID": "registration-123"
+        }
+        mock_post.return_value = registration_response
+        result = MpesaClient.register_c2b_urls()
+
+        self.assertEqual(result["ResponseCode"], "0")
+        mock_post.assert_called_once()
+
+        request_kwargs = mock_post.call_args.kwargs
+
+        self.assertIn(
+            "/mpesa/c2b/v2/registerurl",
+            mock_post.call_args.args[0],
+        )
+
+        payload = request_kwargs["json"]
+
+        self.assertEqual(payload["ShortCode"], "174379")
+        self.assertEqual(payload["ResponseType"], "Cancelled")
+
+        self.assertEqual(
+            payload["ValidationURL"],
+            "https://example.ngrok-free.app/api/payments/paybill/validation/?token=test-token",
+        )
+
+        self.assertEqual(
+            payload["ConfirmationURL"],
+            "https://example.ngrok-free.app/api/payments/paybill/confirmation/?token=test-token",
+        )

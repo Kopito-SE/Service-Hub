@@ -184,7 +184,12 @@ if MPESA_ENVIRONMENT not in MPESA_BASE_URLS:
 
 MPESA_BASE_URL = MPESA_BASE_URLS[MPESA_ENVIRONMENT]
 
-
+# M-Pesa PayBill C2B configuration
+# Fail closed if validation is unavailable.
+MPESA_C2B_RESPONSE_TYPE = os.getenv(
+    "MPESA_C2B_RESPONSE_TYPE",
+    "Cancelled",
+)
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
 

@@ -241,12 +241,9 @@ class MpesaPaymentLifecycleTests(TestCase):
         # 6. No provider checkout ID was received.
         self.assertIn(payment.checkout_request_id, (None, ""))
 
-    @patch(
-        "apps.payments.providers.registry.payment_provider_registry.get_provider"
-    )
-    @patch("apps.payments.services.mpesa_service.timezone.now")
+    @patch( "apps.payments.providers.registry.payment_provider_registry.get_provider")
     def test_stale_pending_without_checkout_id_allows_fresh_stk_attempt(
-        self, mock_now, mock_get_provider
+        self, mock_get_provider
     ):
         first_provider = self.create_mock_provider(
             checkout_id="checkout_stale_123",
@@ -258,9 +255,6 @@ class MpesaPaymentLifecycleTests(TestCase):
         )
         mock_get_provider.side_effect = [first_provider, second_provider]
 
-        first_now = timezone.now()
-        mock_now.return_value = first_now
-
         first = MpesaPaymentService.initiate_payment(
             booking_id=self.booking.pk,
             amount=Decimal("100.00"),
@@ -270,11 +264,12 @@ class MpesaPaymentLifecycleTests(TestCase):
 
         # Simulate an older locally-created pending attempt that never received
         # a CheckoutRequestID (e.g. request outcome was unknown).
-        first.checkout_request_id = None
-        first.updated_at = first.created_at
-        first.save(update_fields=["checkout_request_id", "updated_at"])
-
-        mock_now.return_value = first_now + timedelta(minutes=11)
+        stale_ts = timezone.now() - timedelta(minutes=11)
+        Payment.objects.filter(pk=first.pk).update(
+            checkout_request_id=None,
+            created_at=stale_ts,
+            updated_at=stale_ts
+        )
 
         second = MpesaPaymentService.initiate_payment(
             booking_id=self.booking.pk,
@@ -291,12 +286,8 @@ class MpesaPaymentLifecycleTests(TestCase):
         first_provider.initiate.assert_called_once()
         second_provider.initiate.assert_called_once()
 
-    @patch(
-        "apps.payments.providers.mpesa.MpesaClient.query_stk_push"
-    )
-    @patch(
-        "apps.payments.providers.registry.payment_provider_registry.get_provider"
-    )
+    @patch("apps.payments.providers.mpesa.MpesaClient.query_stk_push")
+    @patch("apps.payments.providers.registry.payment_provider_registry.get_provider")
     def test_retry_reuses_existing_pending_attempt(
         self, mock_get_provider, mock_query
     ):

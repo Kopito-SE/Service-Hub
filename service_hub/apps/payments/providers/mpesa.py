@@ -27,11 +27,14 @@ class MpesaClient:
     TOKEN_PATH = "/oauth/v1/generate"
     STK_PUSH_PATH = "/mpesa/stkpush/v1/processrequest"
     STK_QUERY_PATH = "/mpesa/stkpushquery/v1/query"
+    C2B_REGISTER_URL_PATH = "/mpesa/c2b/v2/registerurl"
     TOKEN_CACHE_PREFIX = "payments:daraja:access_token"
     CALLBACK_PATH_SUFFIX = "/payments/payment/callback"
 
     @classmethod
     def _validate_configuration(cls):
+        cls._validate_auth_configuration()
+
         required = {
             "MPESA_CONSUMER_KEY": settings.MPESA_CONSUMER_KEY,
             "MPESA_CONSUMER_SECRET": settings.MPESA_CONSUMER_SECRET,
@@ -60,6 +63,173 @@ class MpesaClient:
 
         if settings.MPESA_ENVIRONMENT not in {"sandbox", "production"}:
             raise MpesaError("Invalid Daraja Environment")
+
+    @classmethod
+    def _validate_auth_configuration(cls):
+        required = {
+            "MPESA_CONSUMER_KEY": settings.MPESA_CONSUMER_KEY,
+            "MPESA_CONSUMER_SECRET": settings.MPESA_CONSUMER_SECRET,
+            "MPESA__BASE_URL": settings.MPESA_BASE_URL,
+        }
+
+        missing = [
+            name for name, value in required.items()
+            if not value
+        ]
+
+        if missing:
+            raise MpesaError(
+                "Missing Daraja configuration: " + ", ".join(missing)
+            )
+
+        if settings.MPESA_ENVIRONMENT not in {
+            "sandbox",
+            "production"
+        }:
+            raise MpesaError("Invalid Daraja environment.")
+
+    @classmethod
+    def register_c2b_urls(cls):
+        """
+        Register PayBill Validation and confirmation URLs with Safaricom Daraja.
+        This is an administrative operation, not a customer payment operation
+        """
+        cls._validate_auth_configuration()
+
+        required = {
+            "MPESA_SHORTCODE": settings.MPESA_SHORTCODE,
+            "MPESA_C2B_VALIDATION_URL": getattr(
+                settings,
+                "MPESA_C2B_VALIDATION_URL",
+                "",
+            ),
+            "MPESA_C2B_CONFIRMATION_URL": getattr(
+                settings,
+                "MPESA_C2B_CONFIRMATION_URL",
+                "",
+            ),
+        }
+        missing = [
+            name for name, value in required.items()
+            if not value
+        ]
+
+        if missing:
+            raise MpesaError(
+                "Missing C2B configuration: " + ", ".join(missing)
+            )
+
+        validation_url = str(
+            settings.MPESA_C2B_VALIDATION_URL
+        ).strip()
+
+        confirmation_url = str(
+            settings.MPESA_C2B_CONFIRMATION_URL
+        ).strip()
+
+        for name, url in (
+            ("Validation URL", validation_url),
+            ("Confirmation URL", confirmation_url),
+        ):
+            parsed = urlparse(url)
+
+            if parsed.scheme != "https" or not parsed.netloc:
+                raise MpesaError(
+                    f"{name} must be an absolute HTTPS URL."
+                )
+
+        response_type = getattr(
+            settings,
+            "MPESA_C2B_RESPONSE_TYPE",
+            "Cancelled"
+        )
+
+        if response_type not in {"Completed", "Cancelled"}:
+            raise MpesaError(
+                "MPESA_C2B_RESPONSE_TYPE must be 'Completed' or 'Cancelled' ."
+            )
+
+        payload = {
+            "ShortCode": str(settings.MPESA_SHORTCODE),
+            "ResponseType": response_type,
+            "ConfirmationURL": confirmation_url,
+            "ValidationURL": validation_url,
+        }
+        token = cls.get_access_token()
+
+        url = (
+            f"{settings.MPESA_BASE_URL}"
+            f"{cls.C2B_REGISTER_URL_PATH}"
+        )
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            response = requests.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=(5, 30),
+            )
+        except requests.RequestException as exc:
+            raise MpesaOutcomeUnknownError(
+                "The C2B URL registration outcome is unknown."
+            ) from exc
+
+        # Refresh an expired access token once.
+        if response.status_code in {401, 403}:
+            cls._invalidate_access_token()
+            token = cls.get_access_token(force_refresh=True)
+
+            headers["Authentication"] = f"Bearer {token}"
+
+            try:
+                response = requests.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=(5, 30),
+                )
+            except requests.RequestException as exc:
+                raise MpesaOutcomeUnknownError(
+                    "The C2B URL registration outcome is unknown."
+                )from exc
+
+        result = cls._json_payload(response)
+
+        if not response.ok:
+            if 400 <= response.status_code < 500:
+                description = (
+                    result.get("errorMessage")
+                    or result.get("ResponseDescription")
+                    or result.get("errorCode")
+                    or "Daraja rejected C2b URL registration."
+                )
+
+                raise MpesaRejectedError(
+                    str(description)[:255]
+                )
+
+            raise MpesaOutcomeUnknownError(
+                "Daraja returned HTTP "
+                f"{response.status_code} during C2B URL registration."
+            )
+        response_code = str(result.get("ResponseCode", ""))
+
+        if response_code and response_code != "0":
+            raise MpesaRejectedError(
+                str(
+                    result.get(
+                        "ResponseDescription",
+                        "C2B URL registration failed",
+                    )
+                )[:255]
+            )
+
+        return result
 
     @staticmethod
     def normalize_phone_number(phone_number):
@@ -96,7 +266,8 @@ class MpesaClient:
 
     @classmethod
     def get_access_token(cls, *, force_refresh=False):
-        cls._validate_configuration()
+        cls._validate_auth_configuration()
+
         cache_key = cls._token_cache_key()
 
         if not force_refresh:
