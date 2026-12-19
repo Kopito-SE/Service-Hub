@@ -83,6 +83,7 @@ class MpesaPaymentService:
                 .filter(
                     booking_id=booking.id,
                     method=Payment.Method.MPESA,
+                    mpesa_channel=Payment.MpesaChannel.STK_PUSH,
                     status=Payment.Status.PENDING,
                 )
                 .order_by("-created_at")
@@ -121,7 +122,9 @@ class MpesaPaymentService:
             )
 
             payment.phone_number = normalized_phone
-            payment.save(update_fields=["phone_number", "updated_at"])
+            payment.mpesa_channel = Payment.MpesaChannel.STK_PUSH
+            payment.save(update_fields=["phone_number","mpesa_channel", "updated_at"])
+
             return payment, True
 
     @staticmethod

@@ -13,7 +13,7 @@ from apps.businesses.models import Business
 from apps.payments.models import Payment
 from apps.service_catalog.models import Service
 from apps.payments.providers.base import ProviderInitiationResult
-
+from apps.payments.services.mpesa_service import MpesaPaymentService
 
 User = get_user_model()
 
@@ -72,8 +72,11 @@ class MpesaInitiationAPITests(APITestCase):
             },
             format="json"
         )
+
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         payment = Payment.objects.get(pk=response.data["id"])
+
+        self.assertEqual(payment.mpesa_channel, Payment.MpesaChannel.STK_PUSH)
 
         self.assertEqual(payment.booking, self.booking)
         self.assertEqual(payment.recorded_by, self.customer)
