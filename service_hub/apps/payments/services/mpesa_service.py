@@ -15,7 +15,6 @@ from apps.events.interfaces import(
     PaymentFailed,
     PaymentSucceeded
 )
-from sqlalchemy.testing import against
 
 from ..models import Payment
 from apps.payments.providers.mpesa import (

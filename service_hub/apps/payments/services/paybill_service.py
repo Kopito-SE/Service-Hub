@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
-from apps.payments.models import Payments
+from apps.payments.models import Payment
 from apps.payments.services.payment_service import PaymentService
 
 class PayBillPaymentService:
@@ -102,7 +102,7 @@ class PayBillPaymentService:
         payment = PaymentService.create_payment(
             booking_id=booking.id,
             amount=amount,
-            ethod=Payment.Method.MPESA,
+            method=Payment.Method.MPESA,
             recorded_by=recorded_by,
             allow_customer=True,
             allow_guest=allow_guest
