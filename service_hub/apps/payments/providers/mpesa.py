@@ -1,14 +1,17 @@
 import base64
 from datetime import datetime
+
 from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import urlparse
+
 import re
 from zoneinfo import ZoneInfo
 
 import requests
 from django.conf import settings
-from django.core.cache import cache
 
+from django.core.cache import cache
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
 
 class MpesaError(Exception):
@@ -69,7 +72,7 @@ class MpesaClient:
         required = {
             "MPESA_CONSUMER_KEY": settings.MPESA_CONSUMER_KEY,
             "MPESA_CONSUMER_SECRET": settings.MPESA_CONSUMER_SECRET,
-            "MPESA__BASE_URL": settings.MPESA_BASE_URL,
+            "MPESA_BASE_URL": settings.MPESA_BASE_URL,
         }
 
         missing = [
@@ -91,62 +94,26 @@ class MpesaClient:
     @classmethod
     def register_c2b_urls(cls):
         """
-        Register PayBill Validation and confirmation URLs with Safaricom Daraja.
-        This is an administrative operation, not a customer payment operation
+        Register PayBill validation and confirmation URLs with Safaricom Daraja.
+        This is an administrative operation, not a customer payment operation.
         """
         cls._validate_auth_configuration()
 
-        required = {
-            "MPESA_SHORTCODE": settings.MPESA_SHORTCODE,
-            "MPESA_C2B_VALIDATION_URL": getattr(
-                settings,
-                "MPESA_C2B_VALIDATION_URL",
-                "",
-            ),
-            "MPESA_C2B_CONFIRMATION_URL": getattr(
-                settings,
-                "MPESA_C2B_CONFIRMATION_URL",
-                "",
-            ),
-        }
-        missing = [
-            name for name, value in required.items()
-            if not value
-        ]
+        if not settings.MPESA_SHORTCODE:
+            raise MpesaError("MPESA_SHORTCODE is not configured.")
 
-        if missing:
-            raise MpesaError(
-                "Missing C2B configuration: " + ", ".join(missing)
-            )
-
-        validation_url = str(
-            settings.MPESA_C2B_VALIDATION_URL
-        ).strip()
-
-        confirmation_url = str(
-            settings.MPESA_C2B_CONFIRMATION_URL
-        ).strip()
-
-        for name, url in (
-            ("Validation URL", validation_url),
-            ("Confirmation URL", confirmation_url),
-        ):
-            parsed = urlparse(url)
-
-            if parsed.scheme != "https" or not parsed.netloc:
-                raise MpesaError(
-                    f"{name} must be an absolute HTTPS URL."
-                )
+        validation_url = cls._build_c2b_callback_url("validation")
+        confirmation_url = cls._build_c2b_callback_url("confirmation")
 
         response_type = getattr(
             settings,
             "MPESA_C2B_RESPONSE_TYPE",
-            "Cancelled"
+            "Cancelled",
         )
 
         if response_type not in {"Completed", "Cancelled"}:
             raise MpesaError(
-                "MPESA_C2B_RESPONSE_TYPE must be 'Completed' or 'Cancelled' ."
+                "MPESA_C2B_RESPONSE_TYPE must be 'Completed' or 'Cancelled'."
             )
 
         payload = {
@@ -155,6 +122,7 @@ class MpesaClient:
             "ConfirmationURL": confirmation_url,
             "ValidationURL": validation_url,
         }
+
         token = cls.get_access_token()
 
         url = (
@@ -183,8 +151,7 @@ class MpesaClient:
         if response.status_code in {401, 403}:
             cls._invalidate_access_token()
             token = cls.get_access_token(force_refresh=True)
-
-            headers["Authentication"] = f"Bearer {token}"
+            headers["Authorization"] = f"Bearer {token}"
 
             try:
                 response = requests.post(
@@ -196,27 +163,26 @@ class MpesaClient:
             except requests.RequestException as exc:
                 raise MpesaOutcomeUnknownError(
                     "The C2B URL registration outcome is unknown."
-                )from exc
+                ) from exc
 
         result = cls._json_payload(response)
 
         if not response.ok:
             if 400 <= response.status_code < 500:
                 description = (
-                    result.get("errorMessage")
-                    or result.get("ResponseDescription")
-                    or result.get("errorCode")
-                    or "Daraja rejected C2b URL registration."
+                        result.get("errorMessage")
+                        or result.get("ResponseDescription")
+                        or result.get("errorCode")
+                        or "Daraja rejected C2B URL registration."
                 )
 
-                raise MpesaRejectedError(
-                    str(description)[:255]
-                )
+                raise MpesaRejectedError(str(description)[:255])
 
             raise MpesaOutcomeUnknownError(
-                "Daraja returned HTTP "
-                f"{response.status_code} during C2B URL registration."
+                f"Daraja returned HTTP {response.status_code} "
+                "during C2B URL registration."
             )
+
         response_code = str(result.get("ResponseCode", ""))
 
         if response_code and response_code != "0":
@@ -224,12 +190,57 @@ class MpesaClient:
                 str(
                     result.get(
                         "ResponseDescription",
-                        "C2B URL registration failed",
+                        "C2B URL registration failed.",
                     )
                 )[:255]
             )
 
         return result
+
+    @classmethod
+    def _build_c2b_callback_url(cls, endpoint):
+        """
+        Build a C2B callback URL using the existing STK callback URL
+        as the public domain and API-prefix reference.
+        """
+        callback_url = getattr(settings, "MPESA_CALLBACK_URL", "")
+        callback_token = getattr(settings, "MPESA_CALLBACK_TOKEN", "")
+
+        if not callback_url:
+            raise MpesaError("MPESA_CALLBACK_URL is not configured.")
+
+        if not callback_token:
+            raise MpesaError("MPESA_CALLBACK_TOKEN is not configured.")
+
+        parsed = urlsplit(callback_url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise MpesaError("MPESA_CALLBACK_URL must use HTTPS.")
+
+        expected_suffix = "/payments/payment/callback/"
+
+        if not parsed.path.endswith(expected_suffix):
+            raise MpesaError(
+                "MPESA_CALLBACK_URL must end with "
+                "/payments/payment/callback/"
+            )
+        api_prefix = parsed.path[:-len(expected_suffix)].rstrip("/")
+
+        new_path = (
+            f"{api_prefix}/payments/paybill/{endpoint}/"
+        )
+
+        query_params = dict(
+            parse_qsl(parsed.query, keep_blank_values=True)
+        )
+
+        query_params["token"] = callback_token
+        return urlunsplit((
+            parsed.scheme,
+            parsed.netloc,
+            new_path,
+            urlencode(query_params),
+            "",
+        ))
 
     @staticmethod
     def normalize_phone_number(phone_number):

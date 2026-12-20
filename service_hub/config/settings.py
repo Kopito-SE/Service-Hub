@@ -59,7 +59,8 @@ ALLOWED_HOSTS = [
     'localhost',
     '127.0.0.1',
     '0.0.0.0',
-    'trade-hacked-gaffe.ngrok-free.dev'
+    'trade-hacked-gaffe.ngrok-free.dev',
+    '.ngrok-free.dev',
 ] + env_list("ALLOWED_HOSTS_EXTRA")
 
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
@@ -190,6 +191,11 @@ MPESA_C2B_RESPONSE_TYPE = os.getenv(
     "MPESA_C2B_RESPONSE_TYPE",
     "Cancelled",
 )
+MPESA_CALLBACK_TOKEN = os.getenv(
+    "MPESA_CALLBACK_TOKEN",
+    ""
+)
+
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
 
