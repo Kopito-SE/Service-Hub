@@ -25,7 +25,7 @@ from .serializers import (
     PaymentStatusSerializer,
     MpesaInitiateSerializer
 )
-from .services import PaymentService, MpesaPaymentService
+from .services import PaymentService, MpesaPaymentService, PayBillPaymentService
 
 logger = logging.getLogger(__name__)
 
@@ -233,3 +233,111 @@ class MpesaCallbackView(APIView):
         )
 
 
+class MpesaC2BCallbackBaseView(APIView):
+    """
+    Shared security and payload handling for M-Pesa C2B callbacks.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def verify_callback_token(self, request):
+        expected = getattr(settings, "MPESA_CALLBACK_TOKEN", "")
+
+        if not expected:
+            logger.error("MPESA_CALLBACK_TOKEN is not configured.")
+            return False
+
+        supplied = request.query_params.get("token", "")
+        return hmac.compare_digest(supplied, expected)
+
+    def validate_payload(self, request):
+        if not isinstance(request.data, dict):
+            return False
+
+        return True
+
+@method_decorator(csrf_exempt, name="dispatch")
+class MpesaPayBillValidationView(MpesaC2BCallbackBaseView):
+    """
+    Safaricom C2B validation callback.
+    """
+    def post(self, request):
+        if not self.verify_callback_token(request):
+            logger.warning("PayBill validation rejected: invalid token.")
+            return Response(
+                {"ResultCode": 1, "ResultDesc": "Forbidden"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if not  self.validate_payload(request):
+            return Response(
+                {"ResultCode": 1, "ResultDesc": "Invalid payload"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            valid = PayBillPaymentService.validate_callback(request.data)
+
+        except Exception:
+            logger.exception("Unexpected error during PayBill validation.")
+            return Response(
+                {"ResultCode": 1, "ResultDesc": "Validation failed"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+        if not valid:
+            logger.warning("M-Pesa PayBill transaction rejected during validation.")
+            return Response({
+                "ResultCode": 1,
+                "ResultDesc": "Invalid account reference or payment amount."
+            })
+
+        return Response({
+            "ResultCode": 0,
+            "ResultDesc": "Accepted"
+        })
+
+@method_decorator(csrf_exempt, name="dispatch")
+class MpesaPayBillConfirmationView(Mpesac2BCallbackBaseView):
+    """Safaricom C2B confirmation callback."""
+    def post(self, request):
+        if not self.verify_callback_token(request):
+            logger.warning("PayBill confirmation rejected: invalid token.")
+            return Response(
+                {"ResultCode": 1, "ResultDesc": "Forbidden"},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if not self.validate_payload(request):
+            return Response(
+                {"ResultCode": 1, "ResultDesc": "Invalid payload"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            processed = PayBillPaymentService.process_confirmation(
+                request.data
+            )
+
+        except Exception:
+            logger.exception(
+                "Unexpected error processing PayBill confirmation."
+            )
+
+            return Response(
+                {"Response": 1, "ResultDesc": "Processing failed"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+        if not processed:
+            logger.warning(
+                "PayBill confirmation was not processed automatically. "
+                "Manual reconciliation may be required."
+            )
+
+        # Acknowledge the callback. Failed automatic processing is logged
+        # for reconciliation rather than inviting endless callback retries
+
+        return Response({
+            "ResultCode": 0,
+            "ResultDesc": "Accepted"
+        })
