@@ -297,7 +297,7 @@ class MpesaPayBillValidationView(MpesaC2BCallbackBaseView):
         })
 
 @method_decorator(csrf_exempt, name="dispatch")
-class MpesaPayBillConfirmationView(Mpesac2BCallbackBaseView):
+class MpesaPayBillConfirmationView(MpesaC2BCallbackBaseView):
     """Safaricom C2B confirmation callback."""
     def post(self, request):
         if not self.verify_callback_token(request):
