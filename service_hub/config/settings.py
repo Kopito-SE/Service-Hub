@@ -173,8 +173,6 @@ MPESA_BASE_URLS = {
     "production": "https://api.safaricom.co.ke",
 }
 
-# Optional shared secret. Add it to the callback URL registered with Daraja
-# as ?token=<value>; callbacks without it are rejected with 403.
 MPESA_CALLBACK_TOKEN = os.getenv("MPESA_CALLBACK_TOKEN", "")
 
 if MPESA_ENVIRONMENT not in MPESA_BASE_URLS:
