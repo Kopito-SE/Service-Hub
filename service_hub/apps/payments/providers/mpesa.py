@@ -185,7 +185,7 @@ class MpesaClient:
 
         response_code = str(result.get("ResponseCode", ""))
 
-        if response_code and response_code != "0":
+        if response_code and response_code not in {"0", "00000000"}:
             raise MpesaRejectedError(
                 str(
                     result.get(
