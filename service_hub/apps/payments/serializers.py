@@ -104,7 +104,7 @@ class MpesaInitiateSerializer(serializers.Serializer):
             raise serializers.ValidationError({"payment": str(exc)}) from exc
 
 class PayBillInitiateSerializer(serializers.Serializer):
-    booking = serializers.IntegerField(min_values=1)
+    booking = serializers.IntegerField(min_value=1)
 
     amount = serializers.DecimalField(
         max_digits=10,
