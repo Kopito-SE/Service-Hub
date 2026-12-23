@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from apps.bookings.interfaces import BookingInterfaceError, get_booking
 from .models import Payment, PaymentReversal
-from .services import PaymentService, MpesaPaymentService
+from .services import PaymentService, MpesaPaymentService, PayBillPaymentService
 from decimal import Decimal
 
 from .providers.mpesa import (
@@ -103,8 +103,37 @@ class MpesaInitiateSerializer(serializers.Serializer):
         except MpesaError as exc:
             raise serializers.ValidationError({"payment": str(exc)}) from exc
 
+class PayBillInitiateSerializer(serializers.Serializer):
+    booking = serializers.IntegerField(min_values=1)
 
+    amount = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("1.00")
+    )
 
+    def validate_booking(self, value):
+        request = self.context.get("request")
+
+        if not request or not request.user.is_authenticated:
+            raise serializers.ValidationError(
+                "Authentication is required."
+            )
+
+        return get_authorized_booking(
+            booking_id=value,
+            user=request.user,
+            allow_customer=True
+        )
+
+    def create(self, validated_data):
+        request = self.context["request"]
+
+        return PayBillPaymentService.create_payment_attempt(
+            booking_id=validated_data["booking"].id,
+            amount=validated_data["amount"],
+            recorded_by=request.user
+        )
 
 class PaymentCreateSerializer(serializers.Serializer):
     booking = serializers.IntegerField(min_value=1)
