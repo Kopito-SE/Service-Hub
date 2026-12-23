@@ -23,7 +23,8 @@ from .serializers import (
     PaymentReversalSerializer,
     PaymentSerializer,
     PaymentStatusSerializer,
-    MpesaInitiateSerializer
+    MpesaInitiateSerializer,
+    PayBillInitiateSerializer
 )
 from .services import PaymentService, MpesaPaymentService, PayBillPaymentService
 
@@ -99,8 +100,28 @@ class PaymentViewSet(viewsets.GenericViewSet):
             PaymentSerializer(payment).data,
             status=status.HTTP_201_CREATED
         )
+    @action(detail=False, methods=["post"], url_path="mpesa/paybill/initiate")
+    def initiate_paybill(self, request):
+        serializer = PayBillInitiateSerializer(
+            data=request.data,
+            context={"request": request},
+        )
 
+        serializer.is_valid(raise_exception=True)
+        payment = serializer.save()
 
+        response_data = PaymentSerializer(payment).data
+
+        response_data.update({
+            "mpesa_channel": payment.mpesa_channel,
+            "account_reference": payment.account_reference,
+            "paybill_number": settings.MPESA_SHORTCODE,
+        })
+
+        return Response(
+            response_data,
+            status=status.HTTP_201_CREATED
+        )
 
     @action(detail=True, methods=["post"], url_path="mpesa/status")
     def mpesa_status(self, request, pk=None):
