@@ -26,7 +26,17 @@ class PayBillPaymentService:
     @staticmethod
     def _generate_account_reference():
         """Generate a unique customer-entered PayBill account reference"""
-        return f"SH-{uuid.uuid4().hex[:4].upper()}"
+        for _ in range(10):
+            reference = f"SH-{uuid.uuid4().hex[:12].upper()}"
+
+            if not Payment.objects.filter(
+                account_reference=reference
+            ).exists():
+                return reference
+
+        raise RuntimeError(
+            "Unable to generate a unique PayBill account reference."
+        )
 
     @staticmethod
     def _validate_amount(amount):

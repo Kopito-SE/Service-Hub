@@ -45,12 +45,10 @@ class MpesaClient:
 
     @classmethod
     def c2b_shortcode(cls):
-        """PayBill (C2B) shortcode; defaults to the STK shortcode."""
+        """Return the dedicated PayBill (C2B) shortcode."""
         return str(
-            getattr(settings, "MPESA_C2B_SHORTCODE", "")
-            or getattr(settings, "MPESA_SHORTCODE", "")
-            or ""
-        )
+            getattr(settings, "MPESA_C2B_SHORTCODE", "") or ""
+        ).strip()
 
     @classmethod
     def _validate_configuration(cls):
@@ -119,7 +117,7 @@ class MpesaClient:
 
         shortcode = cls.c2b_shortcode()
         if not shortcode:
-            raise MpesaError("MPESA_SHORTCODE is not configured.")
+            raise MpesaError("MPESA_C2B_SHORTCODE is not configured.")
 
         validation_url = cls._build_c2b_callback_url("validation")
         confirmation_url = cls._build_c2b_callback_url("confirmation")
