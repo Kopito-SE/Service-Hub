@@ -15,6 +15,10 @@ class Payment(models.Model):
         SUCCEEDED = "succeeded", "Succeeded"
         FAILED = "failed", "Failed"
 
+    class MpesaChannel(models.TextChoices):
+        STK_PUSH = "stk_push", "STK Push"
+        PAYBILL = "paybill", "PayBill"
+
     booking = models.ForeignKey(
         "bookings.Booking",
         on_delete=models.PROTECT,
@@ -59,6 +63,23 @@ class Payment(models.Model):
     mpesa_receipt_number = models.CharField(
         max_length=30,
         blank=True
+    )
+
+    # Identifies which M-Pesa payment flow was used
+    mpesa_channel = models.CharField(
+        max_length=20,
+        choices=MpesaChannel.choices,
+        blank=True,
+        default=""
+    )
+
+    # Unique account number generated for PayBill payments.
+    account_reference = models.CharField(
+        max_length=32,
+        blank=True,
+        null=True,
+        unique=True,
+        editable=False
     )
 
     provider_result_code = models.CharField(

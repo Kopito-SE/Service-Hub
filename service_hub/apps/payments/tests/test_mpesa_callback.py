@@ -5,6 +5,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 
 from django.test import TestCase, override_settings
+from django.urls import resolve
 from django.utils import timezone
 
 from rest_framework.test import APIClient
@@ -17,7 +18,7 @@ from apps.payments.models import Payment
 from apps.payments.services.mpesa_service import MpesaPaymentService
 
 from config.settings import ALLOWED_HOSTS
-
+from django.conf import settings
 
 @override_settings(ALLOWED_HOSTS=['testserver', 'test.ngrok-free.dev'])
 class MpesaCallbackServiceTests(TestCase):
@@ -131,17 +132,18 @@ class MpesaCallbackServiceTests(TestCase):
 
     # 3.
     def test_callback_view_bypasses_allowed_hosts(self):
-        """Catches: The ngrok 400 Bad Request issue."""
-
+        token = getattr(settings, "MPESA_CALLBACK_TOKEN", "")
+        url = "/api/payments/payment/callback/"
+        if token:
+            url += f"?token={token}"
         client = APIClient()
-        #Simulate Daraja sending the request through ngrok
-
         response = client.post(
-            "/api/payments/payment/callback/",
+            url,
             self.successful_callback(),
             format="json",
-            HTTP_HOST="test.ngrok-free.dev"
+            HTTP_HOST="test.ngrok-free.dev",
         )
+
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["ResultCode"], 0)
 
@@ -264,3 +266,26 @@ class MpesaCallbackServiceTests(TestCase):
 
         self.assertEqual(self.payment.status, Payment.Status.PENDING)
         self.assertEqual(self.payment.transaction_reference, "")
+
+    # 10.
+    @override_settings(MPESA_CALLBACK_TOKEN="secret-token")
+    def test_callback_rejects_missing_or_wrong_token(self):
+        client = APIClient()
+
+        # Missing token
+        r = client.post(
+            "/api/payments/payment/callback/",
+            self.successful_callback(),
+            format="json"
+        )
+
+        self.assertEqual(r.status_code, 403)
+
+        # Wrong token
+        r = client.post(
+            "/api/payments/payment/callback/?token=wrong",
+            self.successful_callback(),
+            format="json"
+        )
+
+        self.assertEqual(r.status_code, 403)

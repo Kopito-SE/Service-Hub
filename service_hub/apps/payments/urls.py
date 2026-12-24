@@ -1,5 +1,10 @@
 from rest_framework.routers import DefaultRouter
-from .views import PaymentViewSet, MpesaCallbackView
+from .views import (
+    PaymentViewSet,
+    MpesaCallbackView,
+    MpesaPayBillValidationView,
+    MpesaPayBillConfirmationView
+)
 from django.urls import path, include
 
 router = DefaultRouter()
@@ -12,4 +17,14 @@ urlpatterns = [
         name="payment-callback"
     ),
     path("", include(router.urls)),
+    path(
+        "payments/paybill/validation/",
+        MpesaPayBillValidationView.as_view(),
+        name="mpesa-paybill-validation",
+    ),
+    path(
+        "payments/paybill/confirmation/",
+        MpesaPayBillConfirmationView.as_view(),
+        name="mpesa-paybill-confirmation",
+    )
 ]
