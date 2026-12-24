@@ -13,6 +13,7 @@ from apps.payments.providers.mpesa import MpesaClient, MpesaError
     MPESA_CONSUMER_KEY="test-consumer-key",
     MPESA_CONSUMER_SECRET="test-consumer-secret",
     MPESA_SHORTCODE="174379",
+    MPESA_C2B_SHORTCODE="600584",
     MPESA_PASSKEY="test-passkey",
     MPESA_CALLBACK_URL=(
         "https://example.ngrok-free.app/"
@@ -199,7 +200,7 @@ class MpesaClientTest(TestCase):
 
         payload = request_kwargs["json"]
 
-        self.assertEqual(payload["ShortCode"], "174379")
+        self.assertEqual(payload["ShortCode"], "600584")
         self.assertEqual(payload["ResponseType"], "Cancelled")
 
         self.assertEqual(
