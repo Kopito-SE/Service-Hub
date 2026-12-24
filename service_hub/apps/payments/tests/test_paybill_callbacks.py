@@ -18,7 +18,7 @@ class PayBillCallbackViewTests(TestCase):
             "TransID": "QHX1234567",
             "TransTime": "20261221114500",
             "TransAmount": "500.00",
-            "BusinessShortCode": "174379",
+            "BusinessShortCode": "600584",
             "BillRefNumber": "SH-ABC123456789",
             "MSISDN": "254712345678",
         }
