@@ -91,9 +91,9 @@ class CallbackTokenTests(TestCase):
 
 
 @override_settings(ALLOWED_HOSTS=["testserver"], MPESA_CALLBACK_TOKEN="")
-class CallbackTokenOptionalTests(TestCase):
-    def test_no_token_configured_keeps_existing_behaviour(self):
+class CallbackTokenConfigurationTests(TestCase):
+    def test_callback_is_rejected_when_token_is_not_configured(self):
         response = APIClient().post(
             reverse("payment-callback"), success_callback(), format="json"
         )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 403)
