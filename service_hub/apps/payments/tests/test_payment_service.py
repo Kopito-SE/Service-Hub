@@ -13,6 +13,7 @@ from apps.service_catalog.models import Service
 from apps.payments.models import Payment, PaymentReversal
 from apps.payments.services.payment_service import PaymentService
 
+from django.db import IntegrityError, transaction
 
 User = get_user_model()
 
@@ -71,6 +72,33 @@ class PaymentServiceTests(TestCase):
             recorded_by=self.owner,
             transaction_reference=reference,
         )
+
+    def test_paybill_account_reference_must_be_unique(self):
+        first = self.create_payment(
+            amount="100.00",
+            method=Payment.Method.MPESA
+        )
+
+        first.mpesa_channel = Payment.MpesaChannel.PAYBILL
+        first.account_reference = "SH-ABC1234567"
+
+        first.save(
+            update_fields=["mpesa_channel", "account_reference"]
+        )
+
+        second = self.create_payment(
+            amount="100.00",
+            method=Payment.Method.MPESA
+        )
+
+        second.mpesa_channel = Payment.MpesaChannel.PAYBILL
+        second.account_reference = first.account_reference
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                second.save(
+                    update_fields=["mpesa_channel", "account_reference"]
+                )
 
     def test_owner_can_create_pending_payment(self):
         payment = self.create_payment()

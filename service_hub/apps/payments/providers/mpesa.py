@@ -1,15 +1,21 @@
 import base64
 from datetime import datetime
+
 from decimal import Decimal, ROUND_HALF_UP
 from urllib.parse import urlparse
+
 import re
 from zoneinfo import ZoneInfo
 
 import requests
 from django.conf import settings
+
 from django.core.cache import cache
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
+import logging
 
+logger = logging.getLogger(__name__)
 
 class MpesaError(Exception):
     """Base exception for Daraja integration errors."""
@@ -27,11 +33,27 @@ class MpesaClient:
     TOKEN_PATH = "/oauth/v1/generate"
     STK_PUSH_PATH = "/mpesa/stkpush/v1/processrequest"
     STK_QUERY_PATH = "/mpesa/stkpushquery/v1/query"
+    C2B_REGISTER_URL_PATH = "/mpesa/c2b/v2/registerurl"
     TOKEN_CACHE_PREFIX = "payments:daraja:access_token"
     CALLBACK_PATH_SUFFIX = "/payments/payment/callback"
 
+    # Daraja returns some pre-dispatch configuration rejections as HTTP 500.
+    # errorCode 500.001.1001 is also used for unrelated conditions, so both the
+    # code and the message must match before treating one as definite.
+    DEFINITE_500_ERROR_CODE = "500.001.1001"
+    DEFINITE_500_MESSAGES = ("wrong credentials", "merchant does not exist")
+
+    @classmethod
+    def c2b_shortcode(cls):
+        """Return the dedicated PayBill (C2B) shortcode."""
+        return str(
+            getattr(settings, "MPESA_C2B_SHORTCODE", "") or ""
+        ).strip()
+
     @classmethod
     def _validate_configuration(cls):
+        cls._validate_auth_configuration()
+
         required = {
             "MPESA_CONSUMER_KEY": settings.MPESA_CONSUMER_KEY,
             "MPESA_CONSUMER_SECRET": settings.MPESA_CONSUMER_SECRET,
@@ -60,6 +82,182 @@ class MpesaClient:
 
         if settings.MPESA_ENVIRONMENT not in {"sandbox", "production"}:
             raise MpesaError("Invalid Daraja Environment")
+
+    @classmethod
+    def _validate_auth_configuration(cls):
+        required = {
+            "MPESA_CONSUMER_KEY": settings.MPESA_CONSUMER_KEY,
+            "MPESA_CONSUMER_SECRET": settings.MPESA_CONSUMER_SECRET,
+            "MPESA_BASE_URL": settings.MPESA_BASE_URL,
+        }
+
+        missing = [
+            name for name, value in required.items()
+            if not value
+        ]
+
+        if missing:
+            raise MpesaError(
+                "Missing Daraja configuration: " + ", ".join(missing)
+            )
+
+        if settings.MPESA_ENVIRONMENT not in {
+            "sandbox",
+            "production"
+        }:
+            raise MpesaError("Invalid Daraja environment.")
+
+    @classmethod
+    def register_c2b_urls(cls):
+        """
+        Register PayBill validation and confirmation URLs with Safaricom Daraja.
+        This is an administrative operation, not a customer payment operation.
+        """
+        cls._validate_auth_configuration()
+
+        shortcode = cls.c2b_shortcode()
+        if not shortcode:
+            raise MpesaError("MPESA_C2B_SHORTCODE is not configured.")
+
+        validation_url = cls._build_c2b_callback_url("validation")
+        confirmation_url = cls._build_c2b_callback_url("confirmation")
+
+        response_type = getattr(
+            settings,
+            "MPESA_C2B_RESPONSE_TYPE",
+            "Cancelled",
+        )
+
+        if response_type not in {"Completed", "Cancelled"}:
+            raise MpesaError(
+                "MPESA_C2B_RESPONSE_TYPE must be 'Completed' or 'Cancelled'."
+            )
+
+        payload = {
+            "ShortCode": shortcode,
+            "ResponseType": response_type,
+            "ConfirmationURL": confirmation_url,
+            "ValidationURL": validation_url,
+        }
+
+        token = cls.get_access_token()
+
+        url = (
+            f"{settings.MPESA_BASE_URL}"
+            f"{cls.C2B_REGISTER_URL_PATH}"
+        )
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            response = requests.post(
+                url,
+                json=payload,
+                headers=headers,
+                timeout=(5, 30),
+            )
+        except requests.RequestException as exc:
+            raise MpesaOutcomeUnknownError(
+                "The C2B URL registration outcome is unknown."
+            ) from exc
+
+        # Refresh an expired access token once.
+        if response.status_code in {401, 403}:
+            cls._invalidate_access_token()
+            token = cls.get_access_token(force_refresh=True)
+            headers["Authorization"] = f"Bearer {token}"
+
+            try:
+                response = requests.post(
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=(5, 30),
+                )
+            except requests.RequestException as exc:
+                raise MpesaOutcomeUnknownError(
+                    "The C2B URL registration outcome is unknown."
+                ) from exc
+
+        result = cls._json_payload(response)
+
+        if not response.ok:
+            if 400 <= response.status_code < 500:
+                description = (
+                        result.get("errorMessage")
+                        or result.get("ResponseDescription")
+                        or result.get("errorCode")
+                        or "Daraja rejected C2B URL registration."
+                )
+
+                raise MpesaRejectedError(str(description)[:255])
+
+            raise MpesaOutcomeUnknownError(
+                f"Daraja returned HTTP {response.status_code} "
+                "during C2B URL registration."
+            )
+
+        response_code = str(result.get("ResponseCode", ""))
+
+        if response_code and response_code not in {"0", "00000000"}:
+            raise MpesaRejectedError(
+                str(
+                    result.get(
+                        "ResponseDescription",
+                        "C2B URL registration failed.",
+                    )
+                )[:255]
+            )
+
+        return result
+
+    @classmethod
+    def _build_c2b_callback_url(cls, endpoint):
+        """
+        Build a C2B callback URL using the existing STK callback URL
+        as the public domain and API-prefix reference.
+        """
+        callback_url = getattr(settings, "MPESA_CALLBACK_URL", "")
+        callback_token = getattr(settings, "MPESA_CALLBACK_TOKEN", "")
+
+        if not callback_url:
+            raise MpesaError("MPESA_CALLBACK_URL is not configured.")
+
+        if not callback_token:
+            raise MpesaError("MPESA_CALLBACK_TOKEN is not configured.")
+
+        parsed = urlsplit(callback_url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise MpesaError("MPESA_CALLBACK_URL must use HTTPS.")
+
+        expected_suffix = "/payments/payment/callback/"
+
+        if not parsed.path.endswith(expected_suffix):
+            raise MpesaError(
+                "MPESA_CALLBACK_URL must end with "
+                "/payments/payment/callback/"
+            )
+        api_prefix = parsed.path[:-len(expected_suffix)].rstrip("/")
+
+        new_path = (
+            f"{api_prefix}/payments/paybill/{endpoint}/"
+        )
+
+        query_params = dict(
+            parse_qsl(parsed.query, keep_blank_values=True)
+        )
+
+        query_params["token"] = callback_token
+        return urlunsplit((
+            parsed.scheme,
+            parsed.netloc,
+            new_path,
+            urlencode(query_params),
+            "",
+        ))
 
     @staticmethod
     def normalize_phone_number(phone_number):
@@ -96,7 +294,8 @@ class MpesaClient:
 
     @classmethod
     def get_access_token(cls, *, force_refresh=False):
-        cls._validate_configuration()
+        cls._validate_auth_configuration()
+
         cache_key = cls._token_cache_key()
 
         if not force_refresh:
@@ -161,9 +360,21 @@ class MpesaClient:
     @staticmethod
     def _json_payload(response):
         try:
-            return response.json()
+            payload = response.json()
         except ValueError:
             return {}
+        return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _error_details(result):
+        """Return Daraja's error code and message, with long numbers masked."""
+        def clean(value):
+            return re.sub(r"\d{9,}", "[redacted]", str(value or ""))[:150]
+
+        return (
+            clean(result.get("errorCode")),
+            clean(result.get("errorMessage")),
+        )
 
     @classmethod
     def initiate_stk_push(
@@ -231,7 +442,15 @@ class MpesaClient:
                 headers=headers,
                 timeout=(5, 30),
             )
+        except requests.ConnectTimeout as exc:
+            # No connection was made, so Daraja never got the request.
+            raise MpesaError(
+                "Could not connect to Daraja. The STK Push was not sent."
+            ) from exc
         except requests.RequestException as exc:
+            logger.warning(
+                "Daraja STK transport error: %s", type(exc).__name__
+            )
             raise MpesaOutcomeUnknownError(
                 "The STK Push outcome is unknown. Check its status before trying again."
             ) from exc
@@ -247,12 +466,28 @@ class MpesaClient:
                     headers=headers,
                     timeout=(5, 30),
                 )
+            except requests.ConnectTimeout as exc:
+                # No connection was made, so Daraja never got the request.
+                raise MpesaError(
+                    "Could not connect to Daraja. The STK Push was not sent."
+                ) from exc
             except requests.RequestException as exc:
+                logger.warning(
+                    "Daraja STK transport error: %s", type(exc).__name__
+                )
                 raise MpesaOutcomeUnknownError(
                     "The STK Push outcome is unknown. Check its status before trying again."
                 ) from exc
 
         result = cls._json_payload(response)
+        error_code, error_message = cls._error_details(result)
+        logger.log(
+            logging.INFO if response.ok else logging.WARNING,
+            "Daraja STK response: status=%s error_code=%s error_message=%s",
+            response.status_code,
+            error_code,
+            error_message,
+        )
 
         if not response.ok:
             if 400 <= response.status_code < 500:
@@ -264,8 +499,18 @@ class MpesaClient:
                 )
                 raise MpesaRejectedError(str(description)[:255])
 
+            if error_code == cls.DEFINITE_500_ERROR_CODE and any(
+                text in error_message.lower()
+                for text in cls.DEFINITE_500_MESSAGES
+            ):
+                raise MpesaRejectedError(error_message)
+
+            details = " ".join(filter(None, (error_code, error_message)))
             raise MpesaOutcomeUnknownError(
-                f"Daraja returned HTTP {response.status_code}; the STK Push outcome is unknown."
+                (
+                    f"Daraja returned HTTP {response.status_code}; "
+                    f"the STK Push outcome is unknown. {details}"
+                ).strip()[:255]
             )
 
         response_code = str(result.get("ResponseCode", ""))
@@ -281,7 +526,8 @@ class MpesaClient:
 
         if not result.get("CheckoutRequestID"):
             raise MpesaOutcomeUnknownError(
-                "Daraja accepted the request but did not return a checkout request identifier."
+                f"Daraja returned HTTP {response.status_code} without a "
+                "CheckoutRequestID; the STK Push outcome is unknown."
             )
 
         return result

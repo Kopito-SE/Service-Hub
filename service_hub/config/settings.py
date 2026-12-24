@@ -1,14 +1,15 @@
 import os
 from pathlib import Path
+
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
-
 from dotenv import load_dotenv
-from celery.schedules import crontab
 from datetime import timedelta
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
@@ -26,12 +27,9 @@ def env_list(name, default=""):
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
-
-# SECURITY WARNING: don't run with debug turned on in production!
-# Set DEBUG=false in the environment for any deployed instance.
 DEBUG = env_bool("DEBUG", True)
 
-# SECURITY WARNING: keep the secret key used in production secret!
+
 SECRET_KEY = os.getenv("SECRET_KEY")
 if not SECRET_KEY:
     if DEBUG:
@@ -59,7 +57,8 @@ ALLOWED_HOSTS = [
     'localhost',
     '127.0.0.1',
     '0.0.0.0',
-    'trade-hacked-gaffe.ngrok-free.dev'
+    'trade-hacked-gaffe.ngrok-free.dev',
+    '.ngrok-free.dev',
 ] + env_list("ALLOWED_HOSTS_EXTRA")
 
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
@@ -164,6 +163,7 @@ MPESA_ENVIRONMENT = os.getenv("MPESA_ENVIRONMENT", "sandbox")
 MPESA_CONSUMER_KEY = os.getenv("MPESA_CONSUMER_KEY", "")
 MPESA_CONSUMER_SECRET = os.getenv("MPESA_CONSUMER_SECRET", "")
 MPESA_SHORTCODE = os.getenv("MPESA_SHORTCODE", "")
+MPESA_C2B_SHORTCODE = os.getenv("MPESA_C2B_SHORTCODE", "").strip()
 MPESA_PASSKEY = os.getenv("MPESA_PASSKEY", "")
 MPESA_CALLBACK_URL = os.getenv("MPESA_CALLBACK_URL", "")
 
@@ -172,10 +172,6 @@ MPESA_BASE_URLS = {
     "production": "https://api.safaricom.co.ke",
 }
 
-# Optional shared secret. Add it to the callback URL registered with Daraja
-# as ?token=<value>; callbacks without it are rejected with 403.
-MPESA_CALLBACK_TOKEN = os.getenv("MPESA_CALLBACK_TOKEN", "")
-
 if MPESA_ENVIRONMENT not in MPESA_BASE_URLS:
     raise ImproperlyConfigured(
         f"MPESA_ENVIRONMENT must be one of {sorted(MPESA_BASE_URLS)}, "
@@ -183,6 +179,43 @@ if MPESA_ENVIRONMENT not in MPESA_BASE_URLS:
     )
 
 MPESA_BASE_URL = MPESA_BASE_URLS[MPESA_ENVIRONMENT]
+
+#M-Pesa callback authentication
+MPESA_CALLBACK_TOKEN = os.getenv("MPESA_CALLBACK_URL", "").strip()
+
+# Keep the URL clean in .env. Append the secret token Here.
+MPESA_CALLBACK_URL = os.getenv("MPESA_CALLBACK_URL", "").strip()
+
+if MPESA_CALLBACK_URL:
+    if not MPESA_CALLBACK_TOKEN:
+        raise ImproperlyConfigured(
+            "MPESA_CALLBACK_TOKEN must be configured when MPESA_CALLBACK_URL is set."
+        )
+    callback_parts = urlsplit(MPESA_CALLBACK_URL)
+
+    #Preserve other query parameters while replacing any existing token.
+    callback_query = [
+        (key, value)
+        for key, value in parse_qsl(callback_parts.query)
+        if key != "token"
+    ]
+    callback_query.append(("token", MPESA_CALLBACK_TOKEN))
+
+    MPESA_CALLBACK_URL = urlunsplit(
+        (
+            callback_parts.scheme,
+            callback_parts.netloc,
+            callback_parts.path,
+            urlencode(callback_query),
+            callback_parts.fragment
+        )
+    )
+MPESA_C2B_RESPONSE_TYPE = os.getenv(
+    "MPESA_C2B_RESPONSE_TYPE",
+    "Cancelled"
+)
+
+
 
 
 # Password validation
