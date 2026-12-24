@@ -2,7 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -16,9 +16,11 @@ from apps.payments.models import Payment
 from apps.payments.services.paybill_service import (
     PayBillPaymentService
 )
+from unittest.mock import patch
 
 User = get_user_model()
 
+@override_settings(MPESA_C2B_SHORTCODE="600584")
 class PayBillPaymentServiceTests(TestCase):
     def setUp(self):
         self.owner = User.objects.create_user(
@@ -61,6 +63,63 @@ class PayBillPaymentServiceTests(TestCase):
             amount=Decimal(amount),
             recorded_by=self.owner
         )
+
+    def process_callback(self, payment, msisdn):
+        callback_data = {
+            "BusinessShortCode": "600584",
+            "BillRefNumber": payment.account_reference,
+            "TransAmount": "500.00",
+            "TransID": "QHX1234567",
+            "MSISDN": msisdn,
+        }
+
+        with (
+            patch(
+                "apps.payments.services.paybill_service.get_booking_for_update",
+                return_value=self.booking
+            ),
+            patch(
+                "apps.payments.services.paybill_service.get_outstanding_amount",
+                return_value=Decimal("1000.00")
+            ),
+            patch(
+                "apps.payments.services.paybill_service.EventsInterface.publish",
+            ),
+        ):
+            return PayBillPaymentService.process_confirmation(
+                callback_data
+            )
+
+    def test_confirmation_saves_valid_msisdn(self):
+        payment = self.create_paybill_payment()
+
+        result = self.process_callback(
+            payment,
+            "254712345678"
+        )
+
+        payment.refresh_from_db()
+
+        self.assertTrue(result)
+        self.assertEqual(payment.status, Payment.Status.SUCCEEDED)
+        self.assertEqual(
+            payment.mpesa_receipt_number,
+            "QHX1234567"
+        )
+        self.assertEqual(payment.phone_number, "254712345678")
+
+    def test_confirmation_does_not_save_invalid_msisdn(self):
+        payment = self.create_paybill_payment()
+
+        result = self.process_callback(
+            payment,
+            "bbff37cea44ac"
+        )
+        payment.refresh_from_db()
+
+        self.assertTrue(result)
+        self.assertEqual(payment.status, Payment.Status.SUCCEEDED)
+        self.assertEqual(payment.phone_number, "")
 
     def test_creates_pending_paybill_payment(self):
         payment = self.create_paybill_payment()
