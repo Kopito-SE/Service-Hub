@@ -40,6 +40,8 @@ class PaymentSerializer(serializers.ModelSerializer):
             "amount",
             "currency",
             "method",
+            "mpesa_channel",
+            "account_reference",
             "status",
             "mpesa_receipt_number",
             "transaction_reference",
