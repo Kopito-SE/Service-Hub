@@ -217,13 +217,10 @@ class MpesaCallbackView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
-        # Daraja does not sign callbacks. When MPESA_CALLBACK_TOKEN is set,
-        # only requests carrying it (as ?token= on the registered callback
-        # URL) are accepted, so strangers cannot forge payment results.
         expected = getattr(settings, "MPESA_CALLBACK_TOKEN", "")
-        if expected and not hmac.compare_digest(
-            request.query_params.get("token", ""), expected
-        ):
+        supplied = request.query_params.get("token", "")
+
+        if not expected or not hmac.compare_digest(supplied, expected):
             logger.warning("M-Pesa callback rejected: bad or missing token.")
             return Response(
                 {"detail": "Forbidden."}, status=status.HTTP_403_FORBIDDEN
