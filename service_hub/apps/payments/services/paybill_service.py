@@ -16,7 +16,7 @@ from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 from apps.payments.models import Payment
-from apps.payments.providers.mpesa import MpesaClient
+from apps.payments.providers.mpesa import MpesaClient, MpesaError
 from apps.payments.services.payment_service import PaymentService
 
 logger = logging.getLogger(__name__)
@@ -308,14 +308,19 @@ class PayBillPaymentService:
             ])
             return False
 
-        phone_number = str(
-            callback_data.get("MSISDN", "")
-        ).strip()
+        phone_number = ""
+
+        try:
+            phone_number = MpesaClient.normalize_phone_number(
+                callback_data.get("MSISDN", "")
+            )
+        except MpesaError:
+            pass
 
         payment.status = Payment.Status.SUCCEEDED
         payment.mpesa_receipt_number = receipt
         payment.transaction_reference = receipt
-        payment.phone_number = phone_number[:13]
+        payment.phone_number = phone_number
         payment.callback_received_at = timezone.now()
         payment.provider_result_code = "0"
         payment.provider_result_description = (
