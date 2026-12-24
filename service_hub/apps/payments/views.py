@@ -16,6 +16,7 @@ from apps.bookings.interfaces import (
     get_accessible_booking_ids
 )
 from .models import Payment
+from .providers.mpesa import MpesaClient
 from .serializers import (
     BookingPaymentSummarySerializer,
     PaymentCreateSerializer,
@@ -115,7 +116,7 @@ class PaymentViewSet(viewsets.GenericViewSet):
         response_data.update({
             "mpesa_channel": payment.mpesa_channel,
             "account_reference": payment.account_reference,
-            "paybill_number": settings.MPESA_SHORTCODE,
+            "paybill_number": MpesaClient.c2b_shortcode(),
         })
 
         return Response(

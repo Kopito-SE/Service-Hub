@@ -2,7 +2,6 @@ import uuid
 from decimal import Decimal, InvalidOperation
 
 import logging
-from django.conf import settings
 
 from django.utils import timezone
 from apps.events.interfaces import EventsInterface, PaymentSucceeded
@@ -17,6 +16,7 @@ from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 from apps.payments.models import Payment
+from apps.payments.providers.mpesa import MpesaClient
 from apps.payments.services.payment_service import PaymentService
 
 logger = logging.getLogger(__name__)
@@ -159,9 +159,7 @@ class PayBillPaymentService:
             logger.warning("Incomplete M-Pesa C2B callback.")
             return None
 
-        expected_shortcode = str(
-            getattr(settings, "MPESA_SHORTCODE", "")
-        )
+        expected_shortcode = MpesaClient.c2b_shortcode()
         received_shortcode = str(
             callback_data["BusinessShortCode"]
         )

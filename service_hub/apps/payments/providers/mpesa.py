@@ -13,6 +13,9 @@ from django.conf import settings
 from django.core.cache import cache
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
+import logging
+
+logger = logging.getLogger(__name__)
 
 class MpesaError(Exception):
     """Base exception for Daraja integration errors."""
@@ -33,6 +36,21 @@ class MpesaClient:
     C2B_REGISTER_URL_PATH = "/mpesa/c2b/v2/registerurl"
     TOKEN_CACHE_PREFIX = "payments:daraja:access_token"
     CALLBACK_PATH_SUFFIX = "/payments/payment/callback"
+
+    # Daraja returns some pre-dispatch configuration rejections as HTTP 500.
+    # errorCode 500.001.1001 is also used for unrelated conditions, so both the
+    # code and the message must match before treating one as definite.
+    DEFINITE_500_ERROR_CODE = "500.001.1001"
+    DEFINITE_500_MESSAGES = ("wrong credentials", "merchant does not exist")
+
+    @classmethod
+    def c2b_shortcode(cls):
+        """PayBill (C2B) shortcode; defaults to the STK shortcode."""
+        return str(
+            getattr(settings, "MPESA_C2B_SHORTCODE", "")
+            or getattr(settings, "MPESA_SHORTCODE", "")
+            or ""
+        )
 
     @classmethod
     def _validate_configuration(cls):
@@ -99,7 +117,8 @@ class MpesaClient:
         """
         cls._validate_auth_configuration()
 
-        if not settings.MPESA_SHORTCODE:
+        shortcode = cls.c2b_shortcode()
+        if not shortcode:
             raise MpesaError("MPESA_SHORTCODE is not configured.")
 
         validation_url = cls._build_c2b_callback_url("validation")
@@ -117,7 +136,7 @@ class MpesaClient:
             )
 
         payload = {
-            "ShortCode": str(settings.MPESA_SHORTCODE),
+            "ShortCode": shortcode,
             "ResponseType": response_type,
             "ConfirmationURL": confirmation_url,
             "ValidationURL": validation_url,
@@ -343,9 +362,21 @@ class MpesaClient:
     @staticmethod
     def _json_payload(response):
         try:
-            return response.json()
+            payload = response.json()
         except ValueError:
             return {}
+        return payload if isinstance(payload, dict) else {}
+
+    @staticmethod
+    def _error_details(result):
+        """Return Daraja's error code and message, with long numbers masked."""
+        def clean(value):
+            return re.sub(r"\d{9,}", "[redacted]", str(value or ""))[:150]
+
+        return (
+            clean(result.get("errorCode")),
+            clean(result.get("errorMessage")),
+        )
 
     @classmethod
     def initiate_stk_push(
@@ -413,7 +444,15 @@ class MpesaClient:
                 headers=headers,
                 timeout=(5, 30),
             )
+        except requests.ConnectTimeout as exc:
+            # No connection was made, so Daraja never got the request.
+            raise MpesaError(
+                "Could not connect to Daraja. The STK Push was not sent."
+            ) from exc
         except requests.RequestException as exc:
+            logger.warning(
+                "Daraja STK transport error: %s", type(exc).__name__
+            )
             raise MpesaOutcomeUnknownError(
                 "The STK Push outcome is unknown. Check its status before trying again."
             ) from exc
@@ -429,12 +468,28 @@ class MpesaClient:
                     headers=headers,
                     timeout=(5, 30),
                 )
+            except requests.ConnectTimeout as exc:
+                # No connection was made, so Daraja never got the request.
+                raise MpesaError(
+                    "Could not connect to Daraja. The STK Push was not sent."
+                ) from exc
             except requests.RequestException as exc:
+                logger.warning(
+                    "Daraja STK transport error: %s", type(exc).__name__
+                )
                 raise MpesaOutcomeUnknownError(
                     "The STK Push outcome is unknown. Check its status before trying again."
                 ) from exc
 
         result = cls._json_payload(response)
+        error_code, error_message = cls._error_details(result)
+        logger.log(
+            logging.INFO if response.ok else logging.WARNING,
+            "Daraja STK response: status=%s error_code=%s error_message=%s",
+            response.status_code,
+            error_code,
+            error_message,
+        )
 
         if not response.ok:
             if 400 <= response.status_code < 500:
@@ -446,8 +501,18 @@ class MpesaClient:
                 )
                 raise MpesaRejectedError(str(description)[:255])
 
+            if error_code == cls.DEFINITE_500_ERROR_CODE and any(
+                text in error_message.lower()
+                for text in cls.DEFINITE_500_MESSAGES
+            ):
+                raise MpesaRejectedError(error_message)
+
+            details = " ".join(filter(None, (error_code, error_message)))
             raise MpesaOutcomeUnknownError(
-                f"Daraja returned HTTP {response.status_code}; the STK Push outcome is unknown."
+                (
+                    f"Daraja returned HTTP {response.status_code}; "
+                    f"the STK Push outcome is unknown. {details}"
+                ).strip()[:255]
             )
 
         response_code = str(result.get("ResponseCode", ""))
@@ -463,7 +528,8 @@ class MpesaClient:
 
         if not result.get("CheckoutRequestID"):
             raise MpesaOutcomeUnknownError(
-                "Daraja accepted the request but did not return a checkout request identifier."
+                f"Daraja returned HTTP {response.status_code} without a "
+                "CheckoutRequestID; the STK Push outcome is unknown."
             )
 
         return result

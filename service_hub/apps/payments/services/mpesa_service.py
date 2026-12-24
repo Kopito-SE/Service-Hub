@@ -161,11 +161,16 @@ class MpesaPaymentService:
             return "pending"
 
         if not payment.checkout_request_id:
-            payment.provider_result_description = (
-                "The STK Push outcome is unknown because Daraja did not return "
-                "a CheckoutRequestID. Manual reconciliation is required before retrying."
-            )
-            payment.save(update_fields=["provider_result_description", "updated_at"])
+            # Keep the original failure reason: it is the evidence needed to
+            # reconcile this attempt manually.
+            if not payment.provider_result_description:
+                payment.provider_result_description = (
+                    "The STK Push outcome is unknown and no CheckoutRequestID "
+                    "is stored. Manual reconciliation is required."
+                )
+                payment.save(
+                    update_fields=["provider_result_description", "updated_at"]
+                )
             return "pending"
 
         try:
