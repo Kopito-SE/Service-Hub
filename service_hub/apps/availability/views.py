@@ -3,8 +3,16 @@ from rest_framework.permissions import IsAuthenticated
 
 from .models import StaffWorkingHours, StaffTimeOff
 from .serializers import(StaffWorkingHoursSerializer, StaffTimeOffSerializer)
-from .services.availability_management_service import AvailabilityManagementService
 
+from rest_framework.views import APIView
+from rest_framework.permissions import AllowAny
+
+from rest_framework.response import Response
+from rest_framework import status
+
+from django.utils.dateparse import parse_date
+from .services.availability_management_service import AvailabilityManagementService
+from .services.availability_service import AvailabilityService
 
 class StaffWorkingHoursViewSet(viewsets.ModelViewSet):
     serializer_class = StaffWorkingHoursSerializer
@@ -116,4 +124,57 @@ class StaffTimeOffViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         AvailabilityManagementService.delete_time_off(
             time_off_id=instance.pk
+        )
+
+class PublicBusinessAvailabilityView(APIView):
+    """
+    Public endpoint for retrieving occupied reservation intervals
+    for a business on a selected date.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        business_id = request.query_params.get("business_id")
+        selected_date = request.query_params.get("date")
+
+        if not business_id or not selected_date:
+            return Response(
+                {
+                    "detail": (
+                        "Both business_id and date are required."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            business_id = int(business_id)
+
+        except (TypeError, ValueError):
+            return Response(
+                {"business_id": "A valid business ID is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        selected_date = parse_date(selected_date)
+        if selected_date is None:
+            return Response(
+                {"date": "Use the YYYY-MM-DD date format."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        reservations = (
+            AvailabilityService.get_booking_reservations_for_business(
+                business_id=business_id,
+                selected_date=selected_date,
+            )
+        )
+
+        return Response(
+            {
+                "business_id": business_id,
+                "date": selected_date.isoformat(),
+                "occupied_slots": reservations
+            },
+            status=status.HTTP_200_OK
         )

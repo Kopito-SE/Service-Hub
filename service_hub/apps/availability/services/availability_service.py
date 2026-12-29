@@ -1,6 +1,7 @@
-
 from rest_framework.exceptions import ValidationError
 from django.utils import timezone
+
+from datetime import datetime, time
 from django.db.models import Q
 
 from apps.availability.models import (
@@ -39,6 +40,72 @@ class AvailabilityService:
                 expires_at__gt=now,
             )
         )
+
+    @staticmethod
+    def get_booking_reservations_for_business(
+            *,
+            business_id,
+            selected_date
+    ):
+        """
+        Return occupied reservation intervals for a business
+        on a selected local calendar date.
+
+        A reservation blocks availability when:
+        - Its status is ACTIVE or CONFIRMED.
+        - Its status is HELD and its expiry is still in the future.
+
+        RELEASED and expired HELD reservations are excluded.
+        """
+        now = timezone.now()
+        current_timezone = timezone.get_current_timezone()
+
+        day_start = timezone.make_aware(
+            datetime.combine(selected_date, time.min),
+            current_timezone
+        )
+
+        day_end = timezone.make_aware(
+            datetime.combine(selected_date, time.max),
+            current_timezone
+        )
+
+        reservations = (
+            SlotReservation.objects
+            .filter(
+                business_id=business_id,
+                start_time__lt=day_end,
+                end_time__gt=day_start
+            )
+            .filter(
+                Q(
+                    status__in=[
+                        SlotReservation.Status.ACTIVE,
+                        SlotReservation.Status.CONFIRMED
+                    ]
+                )
+                |
+                Q(
+                    status=SlotReservation.Status.HELD,
+                    expires_at__gt=now
+                )
+            )
+            .order_by("start_time")
+            .values(
+                "staff_member_id",
+                "start_time",
+                "end_time",
+            )
+        )
+
+        return [
+            {
+                "staff_member_id": reservation["staff_member_id"],
+                "start_time": reservation["start_time"].isoformat(),
+                "end_time": reservation["end_time"].isoformat(),
+            }
+            for reservation in reservations
+        ]
 
     @staticmethod
     def validate_staff_availability(

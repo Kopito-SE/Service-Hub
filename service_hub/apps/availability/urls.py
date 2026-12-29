@@ -1,6 +1,11 @@
 from rest_framework.routers import DefaultRouter
+from django.urls import path
 
-from .views import(StaffTimeOffViewSet, StaffWorkingHoursViewSet)
+from .views import (
+    StaffTimeOffViewSet,
+    StaffWorkingHoursViewSet,
+    PublicBusinessAvailabilityView
+)
 
 router = DefaultRouter()
 
@@ -16,4 +21,12 @@ router.register(
     basename="staff-time-off"
 )
 
-urlpatterns = router.urls
+urlpatterns = [
+    path(
+        "public/slots/",
+        PublicBusinessAvailabilityView.as_view(),
+        name="public-business-availability",
+    ),
+]
+
+urlpatterns += router.urls
