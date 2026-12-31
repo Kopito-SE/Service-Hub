@@ -1,15 +1,19 @@
 import hashlib
 from datetime import timedelta
+
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import patch
 
+from unittest.mock import patch, MagicMock
 from django.test import TestCase
+
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.checkout.models import Checkout
 from apps.checkout.services.checkout_service import CheckoutService
+
+from apps.checkout.services.guest_checkout_service import GuestCheckoutService
 
 class GuestCheckoutCreationTests(TestCase):
     """Create-checkout paths specific to guest bookings."""
@@ -142,3 +146,42 @@ class VerifyGuestAccessTests(TestCase):
                 checkout_id=self.checkout.id,
                 access_token=self.RAW_TOKEN
             )
+
+class GuestCheckoutCustomerIntegrationTests(TestCase):
+    @patch("apps.checkout.services.guest_checkout_service.CheckoutService.create_checkout")
+    @patch("apps.checkout.services.guest_checkout_service.create_booking")
+    @patch("apps.checkout.services.guest_checkout_service.CustomerInterface.create_guest_customer")
+
+    def test_guest_checkout_uses_independent_customer_creation(
+            self,
+            mock_create_customer,
+            mock_create_booking,
+            mock_create_checkout
+    ):
+        mock_create_customer.return_value = MagicMock(id=101)
+        mock_create_booking.return_value = MagicMock(id=201)
+        mock_create_checkout.return_value = MagicMock()
+
+        GuestCheckoutService.create_guest_checkout(
+            full_name="Odhis Bondeka",
+            email="bondeka@gmail.com",
+            phone_number="0712345678",
+            business_id=1,
+            service_id=2,
+            start_time="2027-01-10T10:00:00Z"
+        )
+
+        mock_create_customer.assert_called_once_with(
+            full_name="Odhis Bondeka",
+            email="bondeka@gmail.com",
+            phone_number="0712345678"
+        )
+
+        mock_create_booking.assert_called_once()
+        booking_kwargs = mock_create_booking.call_args.kwargs
+
+        self.assertEqual(booking_kwargs["guest_customer_id"], 101)
+
+        mock_create_checkout.assert_called_once_with(
+            booking_id=201
+        )

@@ -219,6 +219,12 @@ class MpesaPaymentService:
         if str(result_code) == "0":
             return "pending"
 
+        # Daraja can return 499 while an stk transaction is still being processed
+        # This is not a terminal failure
+        if str(result_code) == "4999":
+            return "pending"
+
+        # Other non-zero query result codes are treated as terminal failures.
         if result_code is not None:
             PaymentService.mark_provider_payment_failed(
                 payment_id=payment.pk,
