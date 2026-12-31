@@ -1,10 +1,9 @@
-
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from apps.customers.models import Customer
 from apps.customers.services import CustomerService
-
+from social_core.utils import first
 
 
 class CustomerServiceTest(TestCase):
@@ -164,3 +163,64 @@ class CustomerServiceTest(TestCase):
                 email="mark@example.com",
                 phone_number="0712345678"
             )
+
+    def test_guest_customers_can_share_phone_number(self):
+        first = CustomerService.create_guest_customer(
+            full_name="John Mark",
+            email="odhis@example.com",
+            phone_number="0712345678"
+        )
+
+        second = CustomerService.create_guest_customer(
+            full_name="Odhis Bondeka",
+            email="bondeka@example.com",
+            phone_number="0712345678"
+        )
+
+        self.assertNotEqual(first.pk, second.pk)
+        self.assertEqual(first.phone_number, second.phone_number)
+        self.assertEqual(Customer.objects.count(), 2)
+
+    def test_guest_customers_can_share_email(self):
+        first = CustomerService.create_guest_customer(
+            full_name="Odhis Bondeka",
+            email="shared@example.com",
+            phone_number="0712345678"
+        )
+
+        second = CustomerService.create_guest_customer(
+            full_name="Kerry Evans",
+            email="shared@example.com",
+            phone_number="0112345678"
+        )
+
+        self.assertNotEqual(first.pk, second.pk)
+        self.assertEqual(first.email, second.email)
+        self.assertEqual(Customer.objects.count(), 2)
+
+    def test_guest_customers_can_share_all_contact_details(self):
+        first = CustomerService.create_guest_customer(
+            full_name="John Mark",
+            email="shared@example.com",
+            phone_number="0712345678"
+        )
+
+        second = CustomerService.create_guest_customer(
+            full_name="Odhis Bondeka",
+            email="shared@example.com",
+            phone_number="0712345678"
+        )
+
+        self.assertNotEqual(first.pk, second.pk)
+        self.assertEqual(Customer.objects.count(), 2)
+
+    def test_guest_customer_details_are_normalized(self):
+        customer = CustomerService.create_guest_customer(
+            full_name=" Odhis Bondeka ",
+            email=" BONDEKA@Example.com ",
+            phone_number="0712345678"
+        )
+
+        self.assertEqual(customer.full_name, "Odhis Bondeka")
+        self.assertEqual(customer.email, "bondeka@example.com")
+        self.assertEqual(customer.phone_number, "+254712345678")
