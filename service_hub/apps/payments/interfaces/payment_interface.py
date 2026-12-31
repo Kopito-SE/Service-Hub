@@ -2,16 +2,22 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from rest_framework.exceptions import ValidationError
-
 from apps.bookings.interfaces import (
     BookingInterfaceError,
     get_booking
 )
 
 from apps.payments.models import Payment
-from apps.payments.providers.mpesa import MpesaError, MpesaOutcomeUnknownError
+from apps.payments.providers.mpesa import (
+    MpesaError,
+    MpesaOutcomeUnknownError,
+    MpesaClient
+)
+
 from apps.payments.services.payment_service import PaymentService
 from apps.payments.services.mpesa_service import MpesaPaymentService
+
+from apps.payments.services.paybill_service import PayBillPaymentService
 
 class PaymentInterfaceError(Exception):
     """Raised when a payment operation fails through the public interface.
@@ -47,6 +53,9 @@ class PaymentDTO:
     amount: Decimal
     status: str
     method: str
+    mpesa_channel: str = ""
+    account_reference: str = ""
+    paybill_number: str = ""
 
 @dataclass(frozen=True)
 class PaymentSummaryDTO:
@@ -56,12 +65,24 @@ class PaymentSummaryDTO:
     outstanding_balance: Decimal
 
 def _to_payment_dto(payment):
+    mpesa_channel = payment.mpesa_channel or ""
+
+    account_reference = ""
+    paybill_number = ""
+
+    if mpesa_channel == Payment.MpesaChannel.PAYBILL:
+        account_reference = payment.account_reference or ""
+        paybill_number = MpesaClient.c2b_shortcode()
+
     return PaymentDTO(
         id=payment.pk,
         booking_id=payment.booking_id,
         amount=payment.amount,
         status=payment.status,
-        method=payment.method
+        method=payment.method,
+        mpesa_channel=mpesa_channel,
+        account_reference=account_reference,
+        paybill_number=paybill_number
     )
 
 def initiate_payment(
@@ -119,6 +140,34 @@ def initiate_mpesa_payment(
         # Daraja rejected the request, or it is misconfigured. Surface a
         # clean error instead of letting it become an HTTP 500.
         raise PaymentInterfaceError(str(exc)) from exc
+
+    return _to_payment_dto(payment)
+
+def initiate_paybill_payment(
+        *,
+        booking_id,
+        amount,
+        recorded_by,
+        allow_guest=False
+):
+    """
+    Create a PayBill payment attempt.
+    ''allow_guest'' is enabled only by Checkout after verifying the guest's checkout access token.
+
+    No STK Push request is initiated. The customer receives PayBill payment instructions through the return PaymentDTO
+    """
+    try:
+        payment = PayBillPaymentService.create_payment_attempt(
+            booking_id=booking_id,
+            amount=amount,
+            recorded_by=recorded_by,
+            allow_guest=allow_guest
+        )
+
+    except ValidationError as exc:
+        raise PaymentInterfaceError(
+            _validation_message(exc)
+        ) from exc
 
     return _to_payment_dto(payment)
 

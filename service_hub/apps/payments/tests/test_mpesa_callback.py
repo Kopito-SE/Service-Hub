@@ -289,3 +289,27 @@ class MpesaCallbackServiceTests(TestCase):
         )
 
         self.assertEqual(r.status_code, 403)
+
+    # 11.
+    @patch("apps.payments.services.mpesa_service.MpesaClient.query_stk_push")
+    def test_stk_query_processing_result_keeps_payment_pending(
+            self,
+            mock_query
+    ):
+        mock_query.return_value = {
+            "ResultCode": "4999",
+            "ResultDesc": "The transaction is still under processing",
+            "MerchantRequestID": "merchant_test_123",
+        }
+
+        result = MpesaPaymentService.reconcile_pending_payment(
+            self.payment
+        )
+
+        self.payment.refresh_from_db()
+
+        self.assertEqual(result, "pending")
+        self.assertEqual(self.payment.status, Payment.Status.PENDING)
+
+        self.assertEqual(self.payment.provider_result_code, "4999")
+        self.assertIsNone(self.payment.callback_received_at)

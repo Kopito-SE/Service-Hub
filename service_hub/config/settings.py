@@ -181,7 +181,7 @@ if MPESA_ENVIRONMENT not in MPESA_BASE_URLS:
 MPESA_BASE_URL = MPESA_BASE_URLS[MPESA_ENVIRONMENT]
 
 #M-Pesa callback authentication
-MPESA_CALLBACK_TOKEN = os.getenv("MPESA_CALLBACK_URL", "").strip()
+MPESA_CALLBACK_TOKEN = os.getenv("MPESA_CALLBACK_TOKEN", "").strip()
 
 # Keep the URL clean in .env. Append the secret token Here.
 MPESA_CALLBACK_URL = os.getenv("MPESA_CALLBACK_URL", "").strip()

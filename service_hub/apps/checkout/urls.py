@@ -7,7 +7,9 @@ from .views.authenticated_checkout_view import (
 )
 
 from apps.checkout.views.checkout_payment_view import (
-    CheckoutPaymentView
+    CheckoutPaymentView,
+    CheckoutPayBillPaymentView,
+    CheckoutPaymentStatusView
 )
 
 urlpatterns = [
@@ -26,5 +28,15 @@ urlpatterns = [
         "<uuid:checkout_id>/pay/",
         CheckoutPaymentView.as_view(),
         name="checkout-payment",
-    )
+    ),
+    path(
+        "<uuid:checkout_id>/paybill/",
+        CheckoutPayBillPaymentView.as_view(),
+        name="checkout-paybill-payment"
+    ),
+    path(
+        "<uuid:checkout_id>/payments/<int:payment_id>/status/",
+        CheckoutPaymentStatusView.as_view(),
+        name="checkout-payment-status"
+    ),
 ]

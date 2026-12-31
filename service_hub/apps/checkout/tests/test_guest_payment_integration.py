@@ -1,32 +1,32 @@
-"""
-Regression tests for guest M-Pesa payment.
-
-The older unit tests mocked ``initiate_mpesa_payment`` and the payment summary,
-so they never noticed that the real interface did not accept ``allow_guest``
-and that creating a payment with ``recorded_by=None`` crashed. These tests run
-the real Checkout -> Payments path and only fake the call to Daraja.
-"""
 import hashlib
 from datetime import timedelta
+
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
+
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.bookings.models import Booking
 from apps.businesses.models import Business
+
 from apps.checkout.models import Checkout
 from apps.checkout.services.checkout_payment_service import (
     CheckoutPaymentService,
 )
 from apps.payments.models import Payment
 from apps.payments.providers.base import ProviderInitiationResult
+
 from apps.payments.providers.mpesa import MpesaRejectedError
 from apps.payments.services.payment_service import PaymentService
+
 from apps.service_catalog.models import Service
+from django.urls import reverse
+
+from rest_framework.test import APIClient
 
 User = get_user_model()
 
@@ -37,6 +37,8 @@ class GuestPaymentIntegrationTests(TestCase):
     def setUp(self):
         self.owner = User.objects.create_user(username="guest-pay-owner")
         self.registered = User.objects.create_user(username="guest-pay-user")
+
+        self.client = APIClient()
 
         self.business = Business.objects.create(owner=self.owner, name="Guest Pay Biz")
         self.service = Service.objects.create(
@@ -160,3 +162,286 @@ class GuestPaymentIntegrationTests(TestCase):
                 method=Payment.Method.MPESA,
                 recorded_by=None,
             )
+    def test_guest_can_initiate_paybill_and_retrieve_payment_status(self):
+        # 1. Guest initiates PayBill through the actual API.
+        paybill_url = reverse(
+            "checkout-paybill-payment",
+            kwargs={"checkout_id": self.checkout.pk}
+        )
+
+        response = self.client.post(
+            paybill_url,
+            {},
+            format="json",
+            HTTP_X_GUEST_CHECKOUT_TOKEN=self.token,
+        )
+
+        self.assertEqual(
+            response.status_code,
+            202,
+            response.data
+        )
+        payment_data = response.data["payment"]
+
+        self.assertEqual(payment_data["status"], "pending")
+        self.assertEqual(payment_data["method"], "mpesa")
+
+        self.assertEqual(payment_data["mpesa_channel"], "paybill")
+
+        self.assertTrue(payment_data["paybill_number"])
+        self.assertTrue(payment_data["account_reference"])
+
+        # 2. Verify that real Payment record was created
+        payment = Payment.objects.get(
+            pk=payment_data["id"]
+        )
+
+        self.assertEqual(payment.booking_id, self.guest_booking.pk)
+        self.assertIsNone(payment.recorded_by)
+
+        self.assertEqual(payment.amount, Decimal("500.00"))
+        self.assertEqual(payment.status, Payment.Status.PENDING)
+
+        self.assertEqual(payment.mpesa_channel, "paybill")
+        self.assertEqual(
+            payment.account_reference,
+            payment_data["account_reference"]
+        )
+
+        # 3. Guest retries payment status through the actual API
+        status_url = reverse(
+            "checkout-payment-status",
+            kwargs={
+                "checkout_id": self.checkout.pk,
+                "payment_id": payment.pk,
+            }
+        )
+        status_response = self.client.get(
+            status_url,
+            HTTP_X_GUEST_CHECKOUT_TOKEN=self.token
+        )
+
+        self.assertEqual(
+            status_response.status_code,
+            200,
+            status_response.data
+        )
+
+        self.assertEqual(
+            status_response.data["payment_id"],
+            payment.pk
+        )
+
+        self.assertEqual(
+            status_response.data["booking_id"],
+            self.guest_booking.pk
+        )
+
+        self.assertEqual(
+            status_response.data["status"],
+            "pending"
+        )
+
+    def test_invalid_guest_token_cannot_initiate_paybill_through_api(self):
+        paybill_url = reverse(
+            "checkout-paybill-payment",
+            kwargs={"checkout_id": self.checkout.pk}
+        )
+
+        response = self.client.post(
+            paybill_url,
+            {},
+            format="json",
+            HTTP_X_GUEST_CHECKOUT_TOKEN="invalid-token"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            400,
+            response.data
+        )
+
+        self.assertFalse(
+            Payment.objects.filter(
+                booking=self.guest_booking
+            ).exists()
+        )
+
+    @override_settings(MPESA_CALLBACK_TOKEN="test-callback-token")
+    def test_guest_paybill_payment_completes_through_real_c2b_callbacks(self):
+        # 1. Guest initiates PayBill through the actual Checkout API.
+        paybill_url = reverse(
+            "checkout-paybill-payment",
+            kwargs={"checkout_id": self.checkout.pk},
+        )
+
+        initiation_response = self.client.post(
+            paybill_url,
+            {},
+            format="json",
+            HTTP_X_GUEST_CHECKOUT_TOKEN=self.token
+        )
+
+        self.assertEqual(
+            initiation_response.status_code,
+            202,
+            initiation_response.data
+        )
+
+        payment_data = initiation_response.data["payment"]
+        payment = Payment.objects.get(pk=payment_data["id"])
+
+        self.assertEqual(payment.status, Payment.Status.PENDING)
+        self.assertIsNone(payment.recorded_by)
+
+        self.assertEqual(payment.mpesa_channel, "paybill")
+
+        # 2. Construct a genuine C2B callback payload using the actual values
+        # generated during payment initiation
+
+        callback_payload = {
+            "TransactionType": "Pay Bill",
+            "TransID": "QHX1234567",
+            "TransTime": "20261227114500",
+            "TransAmount": str(payment.amount),
+            "BusinessShortCode": payment_data["paybill_number"],
+            "BillRefNumber": payment.account_reference,
+            "MSISDN": "254712345678"
+        }
+
+        callback_token = "test-callback-token"
+        validation_url = (
+            reverse("mpesa-paybill-validation")
+            + f"?token={callback_token}"
+        )
+
+        confirmation_url = (
+            reverse("mpesa-paybill-confirmation")
+            + f"?token={callback_token}"
+        )
+
+        # 3. Safaricom's C2B validation callback. This exercises the real validate_callback() method
+        validation_response = self.client.post(
+            validation_url,
+            callback_payload,
+            format="json"
+        )
+
+        self.assertEqual(
+            validation_response.status_code,
+            200,
+            validation_response.data
+        )
+
+        self.assertEqual(
+            validation_response.data["ResultCode"],
+            0,
+            validation_response.data
+        )
+
+        # Payment must still be pending after validation
+        payment.refresh_from_db()
+
+        self.assertEqual(
+            payment.status,
+            Payment.Status.PENDING
+        )
+
+        # 4. Safaricom's C2B confirmation callback.
+        # This exercises the real process_confirmation() method
+        confirmation_response = self.client.post(
+            confirmation_url,
+            callback_payload,
+            format="json"
+        )
+
+        self.assertEqual(
+            confirmation_response.status_code,
+            200,
+            confirmation_response.data
+        )
+
+        self.assertEqual(
+            confirmation_response.data["ResultCode"],
+            0,
+            confirmation_response.data
+        )
+
+        # 4b. Safaricom retries the same confirmation callback.
+        duplicate_response = self.client.post(
+            confirmation_url,
+            callback_payload,
+            format="json"
+        )
+
+        self.assertEqual(
+            duplicate_response.status_code,
+            200,
+            duplicate_response.data
+        )
+
+        self.assertEqual(
+            duplicate_response.data["ResultCode"],
+            0,
+            duplicate_response.data
+        )
+
+        # 5. Verify the actual database record was updated
+        payment.refresh_from_db()
+
+        self.assertEqual(
+            payment.status,
+            Payment.Status.SUCCEEDED
+        )
+
+        self.assertEqual(
+            payment.mpesa_receipt_number,
+            "QHX1234567"
+        )
+
+        self.assertEqual(
+            payment.transaction_reference,
+            "QHX1234567"
+        )
+
+        self.assertEqual(
+            payment.phone_number,
+            "254712345678"
+        )
+
+        self.assertIsNotNone(payment.callback_received_at)
+
+        # 6. Guest retries the updated payment status through Checkout API.
+        status_url = reverse(
+            "checkout-payment-status",
+            kwargs={
+                "checkout_id": self.checkout.pk,
+                "payment_id": payment.pk
+            },
+        )
+
+        status_response = self.client.get(
+            status_url,
+            HTTP_X_GUEST_CHECKOUT_TOKEN=self.token
+        )
+
+        self.assertEqual(
+            status_response.status_code,
+            200,
+            status_response.data
+        )
+
+        self.assertEqual(
+            status_response.data["payment_id"],
+            payment.pk
+        )
+
+        self.assertEqual(
+            status_response.data["booking_id"],
+            self.guest_booking.pk
+        )
+
+        self.assertEqual(
+            status_response.data["status"],
+            "succeeded",
+        )
