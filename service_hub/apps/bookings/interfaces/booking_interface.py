@@ -1,14 +1,18 @@
 from dataclasses import dataclass
 from decimal import Decimal
+
 from apps.bookings.services.booking_service import BookingService
 from django.db import connection
+
 from apps.bookings.models import Booking
 from rest_framework.exceptions import ValidationError
 
+from datetime import datetime
+from django.db.models import Q
 
 class BookingInterfaceError(Exception):
     """Raised when a booking cannot be retrieved through the public interface"""
-from django.db.models import Q
+
 
 @dataclass(frozen=True)
 class BookingDTO:
@@ -20,6 +24,16 @@ class BookingDTO:
     status: str
     price_at_booking: Decimal
 
+    # Appointment Information
+    service_id: int
+    staff_member_id: int | None
+    start_time: datetime
+    end_time: datetime
+
+    # Booking timestamps
+    created_at: datetime
+    updated_at: datetime
+
 def _to_dto(booking):
     return BookingDTO(
         id=booking.pk,
@@ -28,7 +42,15 @@ def _to_dto(booking):
         business_id=booking.business_id,
         business_owner_id=booking.business.owner_id,
         status=booking.status,
-        price_at_booking=booking.price_at_booking
+        price_at_booking=booking.price_at_booking,
+
+        service_id=booking.service_id,
+        staff_member_id=booking.staff_member_id,
+        start_time=booking.start_time,
+        end_time=booking.end_time,
+
+        created_at=booking.created_at,
+        updated_at=booking.updated_at
     )
 
 def create_booking(
@@ -62,6 +84,7 @@ def create_booking(
 
 
 def get_booking(*, booking_id):
+    """Retrieve a booking through the public interface."""
     try:
         booking = Booking.objects.select_related("business").get(
             pk=booking_id
@@ -75,6 +98,10 @@ def get_booking(*, booking_id):
     return _to_dto(booking)
 
 def get_booking_for_update(*, booking_id):
+    """
+    Retrieve and lock booking.
+    Must be called inside transaction.atomic().
+    """
     if not connection.in_atomic_block:
         raise BookingInterfaceError(
             "get_booking_for_update must be called inside transaction.atomic()."
@@ -94,6 +121,7 @@ def get_booking_for_update(*, booking_id):
         )
 
     return _to_dto(booking)
+
 def get_accessible_booking_ids(*, user_id):
     """
     Return IDs of bookings accessible to a user

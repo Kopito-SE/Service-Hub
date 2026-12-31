@@ -9,13 +9,16 @@ from apps.payments.interfaces.payment_interface import (
     get_payment_summary_for_checkout
 )
 
+from apps.checkout.services.checkout_service import CheckoutService
+
 class CheckoutInterfaceError(Exception):
     """Raised when a checkout operation cannot be performed through the public interface."""
-
 
 class CheckoutNotFoundError(CheckoutInterfaceError):
     """The booking has no checkout session (for example a manually recorded payment)."""
 
+class CheckoutNotSettledError(CheckoutInterfaceError):
+    """The checkout has not completed payment settlement."""
 
 @dataclass(frozen=True)
 class CheckoutSummaryDTO:
@@ -26,6 +29,16 @@ class CheckoutSummaryDTO:
     net_paid: Decimal
     outstanding_balance: Decimal
 
+@dataclass(frozen=True)
+class CheckoutReceiptDTO:
+    checkout_id: str
+    booking_id: int
+    customer_id: int | None
+    guest_customer_id: int | None
+    status: str
+    amount_due: Decimal
+    currency: str
+    completed_at: object | None
 
 def refresh_checkout_status_from_event(*, booking_id, user=None):
     """Refresh checkout settlement status from a payment event.
@@ -99,3 +112,74 @@ def refresh_checkout_status_from_event(*, booking_id, user=None):
         net_paid=summary.net_paid,
         outstanding_balance=summary.outstanding_balance
     )
+
+def get_checkout_for_receipt(
+        *,
+        checkout_id,
+        user=None,
+        guest_access_token=None
+):
+    """
+    Retrieve a completed checkout for receipt generation.
+
+    Authenticated customers must own the checkout.
+    Guest must provide the valid guest checkout access token.
+
+    Returns:
+         CheckoutReceiptDTO
+
+    Raises:
+        CheckoutNotFoundError
+        CheckoutNotSettledError
+        CheckoutInterfaceError
+    """
+    # Guest access
+    if guest_access_token is not None:
+        if user is not None and getattr(user, "is_authenticated", False):
+            raise CheckoutInterfaceError(
+                "Use either authenticated access or guest access."
+            )
+        try:
+            checkout = CheckoutService.verify_guest_access(
+                checkout_id=checkout_id,
+                access_token=guest_access_token
+            )
+        except Exception as exc:
+            raise CheckoutNotFoundError(
+                "Checkout session could not be found."
+            ) from exc
+
+    # Authenticated customer access
+    else:
+        if not user or not getattr(user, "is_authenticated", False):
+            raise CheckoutInterfaceError(
+                "Authenticated or guest checkout access is required."
+            )
+
+        try:
+            checkout = Checkout.objects.get(
+                pk=checkout_id,
+                customer_id=user.pk,
+                guest_customer_id__isnull=True
+            )
+        except Checkout.DoesNotExist as exc:
+            raise CheckoutNotFoundError(
+                "Checkout session could not be found."
+            ) from exc
+
+    # A receipt must never be issued for an unsettled checkout.
+    if checkout.status != Checkout.Status.COMPLETED:
+        raise CheckoutNotSettledError(
+            "A receipt is only available after successful payment settlement."
+        )
+
+    return CheckoutReceiptDTO(
+        checkout_id=str(checkout.id),
+        booking_id=checkout.booking_id,
+        customer_id=checkout.customer_id,
+        guest_customer_id=checkout.guest_customer_id,
+        status=checkout.status,
+        currency=checkout.currency,
+        completed_at=checkout.completed_at
+    )
+

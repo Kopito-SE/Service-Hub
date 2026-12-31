@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
+from datetime import datetime
+
 from rest_framework.exceptions import ValidationError
 from apps.bookings.interfaces import (
     BookingInterfaceError,
@@ -20,12 +22,7 @@ from apps.payments.services.mpesa_service import MpesaPaymentService
 from apps.payments.services.paybill_service import PayBillPaymentService
 
 class PaymentInterfaceError(Exception):
-    """Raised when a payment operation fails through the public interface.
-
-    ``outcome_unknown`` is True when a provider request may have been sent
-    but its result is not known, so callers can tell the customer to check
-    their phone instead of reporting a plain failure.
-    """
+    """Raised when a payment operation fails through the public interface."""
 
     def __init__(self, message="", *, outcome_unknown=False):
         super().__init__(message)
@@ -53,9 +50,17 @@ class PaymentDTO:
     amount: Decimal
     status: str
     method: str
+
     mpesa_channel: str = ""
     account_reference: str = ""
     paybill_number: str = ""
+
+    #receipt Information
+    currency: str = "KES"
+    transaction_reference: str = ""
+    mpesa_receipt_number: str = ""
+    paid_at: datetime | None = None
+    created_at: datetime | None = None
 
 @dataclass(frozen=True)
 class PaymentSummaryDTO:
@@ -74,6 +79,15 @@ def _to_payment_dto(payment):
         account_reference = payment.account_reference or ""
         paybill_number = MpesaClient.c2b_shortcode()
 
+    # Only successful payments should expose a payment completion time.
+    paid_at = None
+
+    if payment.status == Payment.Status.SUCCEEDED:
+        paid_at = (
+            payment.callback_received_at
+            or payment.updated_at
+        )
+
     return PaymentDTO(
         id=payment.pk,
         booking_id=payment.booking_id,
@@ -82,7 +96,12 @@ def _to_payment_dto(payment):
         method=payment.method,
         mpesa_channel=mpesa_channel,
         account_reference=account_reference,
-        paybill_number=paybill_number
+        paybill_number=paybill_number,
+        currency=payment.currency,
+        transaction_reference=payment.transaction_reference or "",
+        mpesa_receipt_number=payment.mpesa_receipt_number or "",
+        paid_at=paid_at,
+        created_at=payment.created_at
     )
 
 def initiate_payment(

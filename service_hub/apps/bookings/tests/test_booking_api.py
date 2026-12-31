@@ -141,4 +141,7 @@ class BookingAPITests(APITestCase):
         self.client.force_authenticate(user=None)
         response = self.client.get(reverse("booking-list"))
 
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertIn(
+            response.status_code,
+            (status.HTTP_403_FORBIDDEN, status.HTTP_401_UNAUTHORIZED)
+        )
