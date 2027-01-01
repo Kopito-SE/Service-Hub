@@ -86,6 +86,7 @@ MY_INSTALLED_APPS = [
     'apps.events', #.apps.EventConfig
     'apps.checkout',
     'apps.customers',
+    'apps.receipts',
     'rest_framework',
     'apps.authentication',
     "rest_framework_simplejwt.token_blacklist",
@@ -214,9 +215,6 @@ MPESA_C2B_RESPONSE_TYPE = os.getenv(
     "MPESA_C2B_RESPONSE_TYPE",
     "Cancelled"
 )
-
-
-
 
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators

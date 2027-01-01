@@ -69,6 +69,24 @@ class PaymentSummaryDTO:
     net_paid: Decimal
     outstanding_balance: Decimal
 
+@dataclass(frozen=True)
+class PaymentReceiptDTO:
+    """
+    Read-only payment information required  when issuing a booking receipt.
+    """
+    id: int
+    booking_id: int
+    amount: Decimal
+    currency: str
+    method: str
+    status: str
+    transaction_reference: str
+    mpesa_receipt_number: str
+    mpesa_channel: str
+    account_reference: str
+    phone_number: str
+    paid_at: datetime | None
+
 def _to_payment_dto(payment):
     mpesa_channel = payment.mpesa_channel or ""
 
@@ -286,3 +304,36 @@ def has_recent_pending_payment(*, booking_id, since):
         status=Payment.Status.PENDING,
         created_at__gte=since,
     ).exists()
+
+def get_successful_payments_for_receipt(*, booking_id):
+    """
+    Retrieve all successful payments for a booking.
+
+    This operation is intended for the Receipts component.
+    Only succeeded payments are returned.
+    """
+    payments = Payment.objects.filter(
+        booking_id=booking_id,
+        status=Payment.Status.SUCCEEDED
+    ).order_by("created_at")
+
+    return tuple(
+        PaymentReceiptDTO(
+            id=payment.pk,
+            booking_id=payment.booking_id,
+            amount=payment.amount,
+            currency=payment.currency,
+            method=payment.method,
+            status=payment.status,
+            transaction_reference=payment.transaction_reference or "",
+            mpesa_receipt_number=payment.mpesa_receipt_number or "",
+            mpesa_channel=payment.mpesa_channel or "",
+            account_reference=payment.account_reference or "",
+            phone_number=payment.phone_number or "",
+            paid_at=(
+                payment.callback_received_at
+                or payment.updated_at
+            ),
+        )
+        for payment in payments
+    )

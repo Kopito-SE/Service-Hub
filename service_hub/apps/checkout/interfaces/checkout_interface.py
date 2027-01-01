@@ -179,7 +179,7 @@ def get_checkout_for_receipt(
         customer_id=checkout.customer_id,
         guest_customer_id=checkout.guest_customer_id,
         status=checkout.status,
+        amount_due=checkout.amount_due,
         currency=checkout.currency,
         completed_at=checkout.completed_at
     )
-
